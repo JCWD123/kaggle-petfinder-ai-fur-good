@@ -6,7 +6,11 @@ import ast
 import json
 import os
 import re
+import shutil
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,6 +23,7 @@ EXPERIMENTS_DIR = REPO_ROOT / "experiments"
 WRITEUP_PATH = SUBMISSION_DIR / "KAGGLE_WRITEUP.md"
 VIDEO_SCRIPT_PATH = SUBMISSION_DIR / "DEMO_VIDEO_SCRIPT.md"
 NOTEBOOK_PATH = SUBMISSION_DIR / "furfund_studio_kaggle_notebook.ipynb"
+DATA_DIR = Path(os.environ.get("PETFINDER_DATA_DIR", r"D:\kaggle-data\petfinder-ai-fur-good"))
 RELEASE_MANIFEST_CANDIDATES = [
     Path(os.environ.get("FURFUND_ARTIFACTS_DIR", "")) / "manifest.json",
     REPO_ROOT / "artifacts" / "release" / "manifest.json",
@@ -46,7 +51,7 @@ def _format_metric(val: float, decimals: int = 5) -> str:
 
 
 class TestSubmissionPack(unittest.TestCase):
-    def test_writeup_word_count_and_rubric_structure(self) -> None:
+    def test_writeup_word_count_rubric_and_redteam_hygiene(self) -> None:
         self.assertTrue(WRITEUP_PATH.is_file(), "Missing submission/KAGGLE_WRITEUP.md")
         text = WRITEUP_PATH.read_text(encoding="utf-8")
         word_count = len(text.split())
@@ -62,13 +67,50 @@ class TestSubmissionPack(unittest.TestCase):
             self.assertIn(placeholder, text, f"Missing placeholder {placeholder} in KAGGLE_WRITEUP.md")
 
         for rubric_heading in (
-            "## 1. Problem & Impact / Viability",
-            "## 2. Data Science & Modeling Rigor",
-            "## 3. Functionality, UX & Security Hygiene",
-            "## 4. Operating Cost & Budget Deployment Award",
-            "## 5. Open-Source Licensing & Reproducibility",
+            "## 1. Problem & Impact / Viability (30%)",
+            "## 2. Data Science & Modeling Rigor (30%)",
+            "## 3. Functionality, UX & Security Hygiene (20%)",
+            "## 4. Operating Cost & Budget Deployment Economics (10%)",
+            "## 5. Writeup, Demo Video & Reproducibility (10%)",
         ):
-            self.assertIn(rubric_heading, text, f"Missing rubric section {rubric_heading}")
+            self.assertIn(rubric_heading, text, f"Missing exact rubric section {rubric_heading}")
+
+        # Verify key red-team disclosures, exact dimensions, multi-tier benchmarks, and licensing
+        for required_phrase in (
+            "simulated pledges",
+            "Stripe Malaysia",
+            "1,000 active users",
+            "observational disparity",
+            "18.46%",
+            "64-d",
+            "2,905",
+            "~2.4 ms",
+            "+0.04156",
+            "12.387 MB",
+            "46.58 ms",
+            "281.8 MB",
+            "368.8 ms",
+            "391.8 MB",
+            "MIT-CMU",
+            "One-Click Auto-Enhance & Rescore",
+            "Uplift Studio",
+            "unconstrained",
+        ):
+            self.assertIn(required_phrase, text, f"Missing required disclosure/fact '{required_phrase}' in KAGGLE_WRITEUP.md")
+
+    def test_no_discredited_claims_across_deliverables(self) -> None:
+        forbidden = [
+            re.compile(r"\b128-d\b|\b128-dim\b|\[B,\s*128\]", re.IGNORECASE),
+            re.compile(r"sub-2\s*ms", re.IGNORECASE),
+            re.compile(r"4[x×]\s+smaller", re.IGNORECASE),
+        ]
+        for path in (WRITEUP_PATH, VIDEO_SCRIPT_PATH, NOTEBOOK_PATH):
+            content = path.read_text(encoding="utf-8")
+            for pat in forbidden:
+                self.assertIsNone(
+                    pat.search(content),
+                    f"Discredited claim '{pat.pattern}' found in {path.name}",
+                )
 
     def test_metrics_match_experiments_and_manifest_100_percent(self) -> None:
         exp_fp32 = json.loads(
@@ -92,9 +134,7 @@ class TestSubmissionPack(unittest.TestCase):
             )
         )
 
-        # Canonical expected metric strings derived directly from experiments/*.json
         required_tokens = [
-            # Model #2 ONNX INT8
             _format_metric(exp_onnx["primary_value"], 5),
             f"{exp_onnx['secondary_metrics']['mae']:.4f}",
             _format_metric(exp_onnx["secondary_metrics"]["r2"], 5),
@@ -103,12 +143,10 @@ class TestSubmissionPack(unittest.TestCase):
             _format_metric(exp_onnx["swapguard_value"], 5),
             _format_metric(exp_onnx["secondary_metrics"]["swap_rmse"], 5),
             f"{exp_onnx['secondary_metrics']['onnx_size_mb']:.3f}",
-            # Model #2 PyTorch FP32 reference
             _format_metric(exp_fp32["primary_value"], 5),
             _format_metric(exp_fp32["secondary_metrics"]["pearson_r"], 5),
             _format_metric(exp_fp32["secondary_metrics"]["diag_mean_roc_auc"], 5),
             _format_metric(exp_fp32["swapguard_value"], 5),
-            # Model #1 Full Multimodal
             _format_metric(exp_full["primary_value"], 5),
             _format_metric(exp_full["secondary_metrics"]["pr_auc"], 5),
             _format_metric(exp_full["secondary_metrics"]["qwk"], 5),
@@ -125,11 +163,9 @@ class TestSubmissionPack(unittest.TestCase):
             _format_metric(exp_full["secondary_metrics"]["modifiable_lift_pr_ci95"][1], 5),
             _format_metric(exp_full["secondary_metrics"]["live_surrogate_roc_auc"], 5),
             _format_metric(exp_full["secondary_metrics"]["live_surrogate_qwk"], 5),
-            # Model #1 Immutable Baseline
             _format_metric(exp_imm["primary_value"], 5),
             _format_metric(exp_imm["secondary_metrics"]["pr_auc"], 5),
             _format_metric(exp_imm["secondary_metrics"]["qwk"], 5),
-            # CPU serving & bundle economics
             f"{exp_full['secondary_metrics']['bundle_mb']:.3f}",
             f"{exp_full['secondary_metrics']['cpu_p50_ms']:.2f}",
             f"{exp_full['secondary_metrics']['cpu_p95_ms']:.2f}",
@@ -174,15 +210,76 @@ class TestSubmissionPack(unittest.TestCase):
         all_code = "\n".join(c.source for c in code_cells)
         self.assertIn("/kaggle/input/petfinder-ai-fur-good", all_code)
         self.assertIn("FAST_KAGGLE_REPRO", all_code)
-        self.assertIn("eval_gate", all_code)
+        self.assertIn("evaluate_petfinder_oof_inline", all_code)
+        self.assertIn("evaluate_pawpularity_oof_inline", all_code)
 
-    def test_demo_video_script_exists_and_under_3_min(self) -> None:
+    def test_notebook_standalone_clean_kaggle_kernel_execution(self) -> None:
+        """Copy ONLY the notebook into an isolated temp dir (zero repo files) and run every cell cleanly."""
+        ap_csv = DATA_DIR / "petfinder-adoption-prediction" / "train" / "train.csv"
+        if not ap_csv.is_file():
+            self.skipTest("PETFINDER_DATA_DIR dataset not present on host.")
+
+        tmp = Path(tempfile.mkdtemp(prefix="test_clean_kaggle_nb_"))
+        try:
+            iso_nb = tmp / "furfund_studio_kaggle_notebook.ipynb"
+            shutil.copy2(NOTEBOOK_PATH, iso_nb)
+            runner = (
+                "import matplotlib, nbformat; matplotlib.use('Agg'); "
+                f"nb = nbformat.read(r'{iso_nb}', as_version=4); ns = {{}}; "
+                "[exec(compile(c.source, f'<cell-{i}>', 'exec'), ns) "
+                "for i, c in enumerate(nb.cells) if c.cell_type == 'code']; "
+                "print('ISOLATED_KAGGLE_PASS')"
+            )
+            clean_env = {
+                "PATH": os.environ.get("PATH", ""),
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                "TEMP": str(tmp),
+                "TMP": str(tmp),
+                "PETFINDER_DATA_DIR": str(DATA_DIR),
+                "FURFUND_NB_MODE": "fast_repro",
+            }
+            res = subprocess.run(
+                [sys.executable, "-c", runner],
+                cwd=str(tmp),
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(
+                res.returncode,
+                0,
+                f"Isolated clean-Kaggle notebook run failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout[-1500:]}\nSTDERR:\n{res.stderr[-1500:]}",
+            )
+            self.assertIn("ISOLATED_KAGGLE_PASS", res.stdout)
+            self.assertIn("SwapGuard PASS", res.stdout)
+            self.assertIn("CounterfactualGuard PASS", res.stdout)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_demo_video_script_tight_timing_and_labels(self) -> None:
         self.assertTrue(VIDEO_SCRIPT_PATH.is_file(), "Missing submission/DEMO_VIDEO_SCRIPT.md")
         text = VIDEO_SCRIPT_PATH.read_text(encoding="utf-8")
-        self.assertIn("2:45", text)
-        self.assertIn("0.77077", text)
-        self.assertIn("12.396", text)
-        self.assertIn("26.77", text)
+        spoken = " ".join(
+            line.lstrip("> ").strip().strip('"')
+            for line in text.splitlines()
+            if line.strip().startswith('> "')
+        )
+        spoken_words = len(spoken.split())
+        self.assertGreaterEqual(spoken_words, 160, f"Narration unexpectedly short ({spoken_words} words)")
+        self.assertLessEqual(spoken_words, 260, f"Narration exceeds 260-word cap ({spoken_words} words)")
+
+        for required in (
+            "One-Click Auto-Enhance & Rescore",
+            "Uplift Studio",
+            "64-d",
+            "0.77077",
+            "12.396",
+            "46.58 ms",
+            "281.8 MB",
+            "simulated",
+        ):
+            self.assertIn(required, text, f"Missing required fact/label '{required}' in DEMO_VIDEO_SCRIPT.md")
 
     def test_zero_secrets_and_zero_live_petfinder_scraping(self) -> None:
         secret_patterns = [
