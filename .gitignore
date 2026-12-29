@@ -1,0 +1,35 @@
+# Local machine-specific state & runtime outputs
+.local/
+.worktrees/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Virtual environments & caches
+.venv/
+venv/
+.cache/
+
+# Heavy datasets, checkpoints & scratch artifacts (symlink shared read-only data)
+data/
+runs/
+artifacts/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.parquet
+*.h5
+*.hdf5
+*.npz
+*.npy
+*.bin
+*.safetensors
+
+# Keep experiment ledgers & templates tracked
+!experiments/
+!experiments/*.json
+!project_profile.json

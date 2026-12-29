@@ -1,0 +1,32 @@
+{
+  "project_name": "kaggle-petfinder-ai-fur-good",
+  "description": "Kaggle Research Hackathon ($50,000): PetFinder.my - AI Fur Good (AI + ML digital fundraising product/app for animal shelters, rescuers, and PetFinder.my).",
+  "data_dir": "D:\\kaggle-data\\petfinder-ai-fur-good",
+  "requirements": {
+    "min_ram_gb": 8,
+    "recommended_ram_gb": 32,
+    "min_vram_gb": 0,
+    "recommended_vram_gb": 12,
+    "min_disk_gb": 5,
+    "recommended_disk_gb": 20,
+    "requires_gpu": false
+  },
+  "workload": {
+    "est_gpu_job_vram_gb": 8,
+    "est_gpu_job_ram_gb": 8,
+    "est_cpu_job_ram_gb": 4,
+    "allow_shared_gpu": false
+  },
+  "cloud_target": {
+    "platform": "Local RTX 4080 + Optional Colab L4 (2.73 CU/h) + Low-Cost Web Demo Hosting (HF Spaces / Cloudflare / Vercel / Streamlit)",
+    "competition": "petfinder-ai-fur-good",
+    "kaggle_account": "birdinfuture",
+    "deadline_utc": "2027-02-28T23:59:59Z",
+    "submission_type": "hackathon_product_writeup_notebook_demo_video"
+  },
+  "scoping_options": [
+    "Prioritize lightweight, genuinely deployable ML models (fast CPU / cheap edge inference) over expensive cloud LLM APIs so Cost Efficiency scores maximize.",
+    "Use D:\\kaggle-data\\petfinder-ai-fur-good (petfinder-adoption-prediction dataset) for real adoption-speed / high-risk shelter triage and photo/copy fundraising uplift modeling.",
+    "Ship all 4 required judging deliverables: Live Working Web App URL, Public Reproducible Kaggle Notebook, <=1500-word Kaggle Writeup, and <=3-min Demo Video."
+  ]
+}
