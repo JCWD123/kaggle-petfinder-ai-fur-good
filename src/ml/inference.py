@@ -188,12 +188,15 @@ class FurFundInferenceEngine:
         embedding: np.ndarray,
         top_k: int = 3,
         pet_type: int | None = None,
+        exclude_pet_id: str | None = None,
     ) -> list[dict[str, Any]]:
         emb = embedding.reshape(-1).astype(np.float32)
         emb = emb / (float(np.linalg.norm(emb)) + 1e-8)
         sims = self.twin_embeddings @ emb
         if pet_type in (1, 2):
             sims = np.where(self.twin_types == pet_type, sims, -2.0)
+        if exclude_pet_id:
+            sims = np.where(self.twin_pet_ids == str(exclude_pet_id), -2.0, sims)
         k = min(top_k, len(sims))
         top_idx = np.argpartition(-sims, k - 1)[:k]
         top_idx = top_idx[np.argsort(-sims[top_idx])]
@@ -212,6 +215,7 @@ class FurFundInferenceEngine:
         image_input: bytes | np.ndarray,
         top_k_twins: int = 3,
         pet_type: int | None = None,
+        exclude_pet_id: str | None = None,
     ) -> dict[str, Any]:
         """Score an uploaded shelter/pet photo via ONNX + OpenCV + High-Risk Shelter Twin matching."""
         t0 = time.perf_counter()
@@ -231,7 +235,9 @@ class FurFundInferenceEngine:
         emb = emb_out.reshape(-1)
         emb = emb / (float(np.linalg.norm(emb)) + 1e-8)
 
-        twins = self.match_shelter_twins(emb, top_k=top_k_twins, pet_type=pet_type)
+        twins = self.match_shelter_twins(
+            emb, top_k=top_k_twins, pet_type=pet_type, exclude_pet_id=exclude_pet_id
+        )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
             "pawpularity_score": round(paw_score, 2),

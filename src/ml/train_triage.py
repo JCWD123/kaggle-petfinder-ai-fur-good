@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Train Model #1 (Immutable Baseline + Full Multimodal LightGBM Triage & AdoptionSpeed),
-verify all 3 fail-closed gates, and export the complete < 20 MB production release bundle.
+verify ALL fail-closed gates (including Pawpularity ONNX + PyTorch gates BEFORE export),
+validate live sentiment surrogate parity on OOF, and export the < 20 MB release bundle.
 
 Run with CPU env (`D:\\minianaconda\\python.exe`) via `tools/gpuq.py --cpu`.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import sys
@@ -36,9 +38,11 @@ import eval_gate  # noqa: E402
 from ml.config import (  # noqa: E402
     ADOPTION_DATA_DIR,
     ALL_FEATURES,
+    BUSINESS_FORMULAS,
     DEFAULT_RELEASE_DIR,
     DIAG_FEATURE_NAMES,
     FEATURE_LABELS,
+    FROZEN_PAWPULARITY_FOLDS,
     FROZEN_RESCUER_FOLDS,
     IMMUTABLE_FEATURES,
     MODIFIABLE_FEATURES,
@@ -46,6 +50,7 @@ from ml.config import (  # noqa: E402
     OPENCV_FEATURE_NAMES,
     SPEED_CLASS_EXPECTED_DAYS,
     VISION_BACKBONE_REPO,
+    VISION_PREPROCESSING_SPEC,
     WORK_DIR,
     estimate_monthly_care_rm,
 )
@@ -70,7 +75,6 @@ def fit_platt_calibrator(raw_margin: np.ndarray, y_true: np.ndarray) -> dict[str
     lr.fit(raw_margin.reshape(-1, 1), y_true.astype(int))
     coef = float(lr.coef_[0, 0])
     intercept = float(lr.intercept_[0])
-    # Guard strict monotonicity
     if coef <= 0.0:
         coef = 1.0
         intercept = 0.0
@@ -93,7 +97,6 @@ def apply_qwk_thresholds(preds: np.ndarray, thresholds: list[float]) -> np.ndarr
 
 def fit_qwk_thresholds(y_true: np.ndarray, y_pred: np.ndarray) -> list[float]:
     """Fit ordinal cutoffs [t0, t1, t2, t3] strictly on training OOF to maximize QWK."""
-    # Start from empirical quantile-matched cutoffs
     qs = np.cumsum(np.bincount(y_true.astype(int), minlength=5) / len(y_true))[:4]
     init = np.quantile(y_pred, qs).tolist()
 
@@ -104,7 +107,6 @@ def fit_qwk_thresholds(y_true: np.ndarray, y_pred: np.ndarray) -> list[float]:
 
     res = minimize(loss, np.array(init, dtype=float), method="Nelder-Mead", options={"maxiter": 400})
     best = np.sort(res.x)
-    # Fallback to init if optimizer didn't improve
     if -loss(best) < -loss(np.array(init)):
         best = np.sort(np.array(init))
     return [round(float(x), 5) for x in best.tolist()]
@@ -179,7 +181,6 @@ def build_counterfactual_improved_frame(X_val: pd.DataFrame, vision_medians: dic
     Xc["desc_has_personality_story"] = 1.0
     Xc["desc_has_adoption_cta"] = 1.0
 
-    # Improve visual quality levers (fill NaN for 0-photo pets with improved studio photo targets)
     paw_target = max(62.0, float(vision_medians.get("pawpularity_score", 40.0)) + 20.0)
     Xc["pawpularity_score"] = np.where(
         np.isnan(Xc["pawpularity_score"]), paw_target, np.maximum(Xc["pawpularity_score"], paw_target)
@@ -199,7 +200,6 @@ def build_counterfactual_improved_frame(X_val: pd.DataFrame, vision_medians: dic
     Xc["photo_cv_sharpness"] = np.where(
         np.isnan(Xc["photo_cv_sharpness"]), 5.8, np.maximum(Xc["photo_cv_sharpness"], 5.8)
     )
-    # Fill any other remaining NaN vision cols for 0-photo pets with training medians
     for col in DIAG_FEATURE_NAMES + OPENCV_FEATURE_NAMES:
         if Xc[col].isna().any():
             Xc[col] = Xc[col].fillna(float(vision_medians.get(col, 0.5)))
@@ -213,7 +213,6 @@ def format_top5_shap(
     immutable_set: set[str],
 ) -> str:
     """Serialize exact LightGBM pred_contrib TreeSHAP top-5 factors per MODEL_CONTRACT.md §3."""
-    # shap_row length = n_features + 1 (last element is bias)
     vals = shap_row[:-1]
     order = np.argsort(-np.abs(vals))[:5]
     items = []
@@ -241,6 +240,7 @@ def run_cv_experiment(
     tag: str,
     compute_mod_swap: bool = False,
     compute_shap_and_uplift: bool = False,
+    evaluate_live_surrogate: bool = False,
     num_rounds_bin: int = 420,
     num_rounds_reg: int = 420,
 ) -> dict[str, Any]:
@@ -258,6 +258,8 @@ def run_cv_experiment(
     oof_spd_raw = np.zeros(n, dtype=np.float64)
     oof_spd_cls = np.zeros(n, dtype=int)
     oof_spd_cls_swapped = np.zeros(n, dtype=int)
+    oof_live_prob = np.zeros(n, dtype=np.float64) if evaluate_live_surrogate else None
+    oof_live_spd_cls = np.zeros(n, dtype=int) if evaluate_live_surrogate else None
     oof_top5_shap: list[str] = [""] * n
     oof_uplift = np.zeros(n, dtype=np.float64)
 
@@ -272,7 +274,7 @@ def run_cv_experiment(
         tr_df = df.iloc[tr_idx].reset_index(drop=True)
         va_df = df.iloc[va_idx].reset_index(drop=True)
 
-        # Fit TF-IDF, SVD, frequency maps strictly on outer training fold
+        # Fit TF-IDF, SVD, frequency maps, and sentiment surrogate strictly on outer training fold
         pipe = PureJsonTextPipeline(max_features=3500, svd_dim=24, seed=2026 + f).fit(
             tr_df, vision_cols=vision_all
         )
@@ -332,8 +334,14 @@ def run_cv_experiment(
         oof_spd_raw[va_idx] = va_spd_raw
         oof_spd_cls[va_idx] = va_spd_cls
 
+        # Live-serving sentiment surrogate validation (Google NLP JSON unavailable at live serving)
+        if evaluate_live_surrogate and oof_live_prob is not None and oof_live_spd_cls is not None:
+            X_va_live = build_feature_frame(va_df, pipe, use_ground_truth_sentiment=False)[feature_names]
+            live_margin = model_bin.predict(X_va_live, raw_score=True)
+            oof_live_prob[va_idx] = apply_platt(live_margin, cal["coef"], cal["intercept"])
+            oof_live_spd_cls[va_idx] = apply_qwk_thresholds(model_reg.predict(X_va_live), qwk_t)
+
         # Gate 2: Genuine input-permuted SwapGuard (within-fold derangement of X_va rows)
-        # Map global perm[va_idx] -> local position in va_idx
         global_to_local = {int(g): loc for loc, g in enumerate(va_idx)}
         local_perm = np.array([global_to_local[int(perm[g])] for g in va_idx], dtype=int)
         X_va_swap = X_va.iloc[local_perm].reset_index(drop=True)
@@ -380,26 +388,75 @@ def run_cv_experiment(
         oof_df["top_risk_factors_json"] = oof_top5_shap
         oof_df["modifiable_uplift_potential"] = np.round(oof_uplift, 5)
 
+    live_metrics: dict[str, float] = {}
+    if evaluate_live_surrogate and oof_live_prob is not None and oof_live_spd_cls is not None:
+        live_metrics = {
+            "live_surrogate_roc_auc": round(float(roc_auc_score(y_bin, oof_live_prob)), 5),
+            "live_surrogate_qwk": round(float(cohen_kappa_score(y_spd, oof_live_spd_cls, weights="quadratic")), 5),
+        }
+
     roc = float(roc_auc_score(y_bin, oof_prob))
     pr = float(average_precision_score(y_bin, oof_prob))
     brier = float(brier_score_loss(y_bin, oof_prob))
     ece = eval_gate.compute_ece(y_bin, oof_prob)
     qwk = float(cohen_kappa_score(y_spd, oof_spd_cls, weights="quadratic"))
     wall_s = time.perf_counter() - t0
+    live_str = (
+        f" live_surr_auc={live_metrics['live_surrogate_roc_auc']:.5f} live_surr_qwk={live_metrics['live_surrogate_qwk']:.5f}"
+        if live_metrics
+        else ""
+    )
     print(
         f"[{tag}] ROC-AUC={roc:.5f} PR-AUC={pr:.5f} QWK={qwk:.5f} "
-        f"Brier={brier:.5f} ECE={ece:.5f} iters_bin={best_iters_bin} ({wall_s:.1f}s)",
+        f"Brier={brier:.5f} ECE={ece:.5f}{live_str} iters_bin={best_iters_bin} ({wall_s:.2f}s)",
         flush=True,
     )
     return {
         "oof_df": oof_df,
         "best_iters_bin": best_iters_bin,
         "best_iters_reg": best_iters_reg,
+        "live_metrics": live_metrics,
         "wall_s": round(wall_s, 2),
     }
 
 
+def verify_vision_gates_fail_closed() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed check on BOTH 5-fold ONNX and PyTorch Pawpularity OOF gates BEFORE any export."""
+    onnx_oof_path = WORK_DIR / "oof_pawpularity_onnx.parquet"
+    pt_oof_path = WORK_DIR / "oof_pawpularity_pytorch.parquet"
+    if not onnx_oof_path.exists():
+        raise FileNotFoundError(
+            f"Missing 5-fold ONNX Pawpularity OOF: {onnx_oof_path}. Run export_vision_and_extract.py first."
+        )
+    if not pt_oof_path.exists():
+        raise FileNotFoundError(
+            f"Missing 5-fold PyTorch Pawpularity OOF: {pt_oof_path}. Run train_pawpularity.py first."
+        )
+
+    gate_paw_onnx = eval_gate.evaluate_pawpularity_oof(pd.read_parquet(onnx_oof_path))
+    gate_paw_pt = eval_gate.evaluate_pawpularity_oof(pd.read_parquet(pt_oof_path))
+
+    if not (gate_paw_onnx["all_gates_pass"] and gate_paw_onnx["swapguard_pass"]):
+        raise RuntimeError(
+            f"FAIL-CLOSED: Deployed 5-fold ONNX Pawpularity OOF failed eval_gate.py: {gate_paw_onnx}"
+        )
+    if not (gate_paw_pt["all_gates_pass"] and gate_paw_pt["swapguard_pass"]):
+        raise RuntimeError(
+            f"FAIL-CLOSED: PyTorch FP32 5-fold Pawpularity OOF failed eval_gate.py: {gate_paw_pt}"
+        )
+    return gate_paw_onnx, gate_paw_pt
+
+
 def main() -> int:
+    ap = argparse.ArgumentParser(description="Train PetFinder triage models and export release bundle.")
+    ap.add_argument(
+        "--mode",
+        choices=["all", "immutable"],
+        default="all",
+        help="'immutable' runs & saves immutable-only baseline OOF; 'all' runs full pipeline & exports release bundle.",
+    )
+    args = ap.parse_args()
+
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     DEFAULT_RELEASE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -411,11 +468,9 @@ def main() -> int:
     train_df["PetID"] = train_df["PetID"].astype(str)
     folds_df["PetID"] = folds_df["PetID"].astype(str)
 
-    # Merge strictly in frozen fold order
     df = folds_df[["PetID", "fold"]].merge(train_df, on="PetID", validate="one_to_one")
     assert len(df) == 14993
 
-    # Merge Sentiment JSON + Cross-Dataset ONNX Vision/OpenCV features
     sent_df = load_sentiment_table(df["PetID"].tolist(), ADOPTION_DATA_DIR)
     vis_path = WORK_DIR / "ap_vision_features.parquet"
     if not vis_path.exists():
@@ -436,9 +491,20 @@ def main() -> int:
         tag="immutable_baseline",
         compute_mod_swap=False,
         compute_shap_and_uplift=False,
+        evaluate_live_surrogate=False,
     )
     imm_oof_path = WORK_DIR / "oof_immutable.parquet"
     imm_res["oof_df"].to_parquet(imm_oof_path, index=False)
+    gate_imm = eval_gate.evaluate_petfinder_oof(imm_res["oof_df"], folds_df=folds_df)
+    if not gate_imm["all_gates_pass"]:
+        raise RuntimeError(f"FAIL-CLOSED: Immutable baseline failed eval_gate.py: {gate_imm}")
+
+    if args.mode == "immutable":
+        print(json.dumps(gate_imm, indent=2))
+        return 0
+
+    # Fail-closed Pawpularity gate check BEFORE training/exporting release artifacts
+    gate_paw_onnx, gate_paw_pt = verify_vision_gates_fail_closed()
 
     # 3. Experiment B: Full Multimodal (87 features, monotone-constrained modifiable levers)
     full_res = run_cv_experiment(
@@ -449,19 +515,19 @@ def main() -> int:
         tag="full_multimodal_monotone",
         compute_mod_swap=True,
         compute_shap_and_uplift=True,
+        evaluate_live_surrogate=True,
     )
     full_oof_path = WORK_DIR / "oof_full.parquet"
     full_res["oof_df"].to_parquet(full_oof_path, index=False)
 
-    # 4. Run all 3 fail-closed evaluation gates
-    gate_imm = eval_gate.evaluate_petfinder_oof(imm_res["oof_df"], folds_df=folds_df)
+    # 4. Run all 3 fail-closed triage evaluation gates BEFORE exporting any release files
     gate_full = eval_gate.evaluate_petfinder_oof(
         full_res["oof_df"], folds_df=folds_df, immutable_oof_df=imm_res["oof_df"]
     )
     print("\n=== GATE AUDIT: FULL MULTIMODAL vs IMMUTABLE BASELINE ===")
     print(json.dumps(gate_full, indent=2))
-    if not gate_full["all_gates_pass"]:
-        raise RuntimeError("Full multimodal model failed eval/eval_gate.py fail-closed gates!")
+    if not (gate_full["all_gates_pass"] and gate_full["swapguard_pass"] and gate_full["gate3_counterfactual_guard"]["pass"]):
+        raise RuntimeError("FAIL-CLOSED: Full multimodal model failed eval/eval_gate.py gates!")
 
     # 5. Train final production models on all 14,993 pets using CV-median iterations
     print("\n[export_bundle] Fitting final production models & release artifacts...")
@@ -507,7 +573,7 @@ def main() -> int:
         y_spd_all.astype(int), oof_full_df["pred_speed_raw"].to_numpy(dtype=np.float64)
     )
 
-    # 6. Build shelter_catalog.parquet (all 14,993 pets, strictly OOF predictions!)
+    # 6. Build shelter_catalog.parquet (all 14,993 pets, COMPLETE hydration inputs + strictly OOF predictions!)
     breeds = pd.read_csv(ADOPTION_DATA_DIR / "breed_labels.csv").set_index("BreedID")["BreedName"].to_dict()
     colors = pd.read_csv(ADOPTION_DATA_DIR / "color_labels.csv").set_index("ColorID")["ColorName"].to_dict()
     states = pd.read_csv(ADOPTION_DATA_DIR / "state_labels.csv").set_index("StateID")["StateName"].to_dict()
@@ -525,49 +591,52 @@ def main() -> int:
     est_rm_arr = np.array(est_rm, dtype=np.float32)
     priority = np.round(prob_ls * est_rm_arr, 2)
 
-    catalog = pd.DataFrame(
-        {
-            "PetID": df["PetID"].astype(str),
-            "RescuerID": df["RescuerID"].astype(str),
-            "Name": df["Name"].fillna("").astype(str),
-            "Type": df["Type"].astype(np.int32),
-            "TypeName": np.where(df["Type"] == 1, "Dog", "Cat"),
-            "Age": df["Age"].astype(np.int32),
-            "Breed1": df["Breed1"].astype(np.int32),
-            "BreedName": [str(breeds.get(int(b), "Mixed Breed")) for b in df["Breed1"]],
-            "Gender": df["Gender"].astype(np.int32),
-            "Color1": df["Color1"].astype(np.int32),
-            "ColorName": [str(colors.get(int(c), "Unknown")) for c in df["Color1"]],
-            "MaturitySize": df["MaturitySize"].astype(np.int32),
-            "FurLength": df["FurLength"].astype(np.int32),
-            "Vaccinated": df["Vaccinated"].astype(np.int32),
-            "Dewormed": df["Dewormed"].astype(np.int32),
-            "Sterilized": df["Sterilized"].astype(np.int32),
-            "Health": df["Health"].astype(np.int32),
-            "Quantity": df["Quantity"].astype(np.int32),
-            "Fee": df["Fee"].astype(np.int32),
-            "State": df["State"].astype(np.int32),
-            "StateName": [str(states.get(int(s), "Malaysia")) for s in df["State"]],
-            "PhotoAmt": df["PhotoAmt"].astype(np.int32),
-            "Description": df["Description"].fillna("").astype(str),
-            "primary_image_relpath": df["primary_image_relpath"].fillna("").astype(str),
-            "prob_long_stay": np.round(prob_ls, 5),
-            "pred_speed_class": pred_cls,
-            "expected_stay_days": exp_days,
-            "est_monthly_care_rm": est_rm_arr,
-            "funding_priority_score": priority,
-            "pawpularity_score": np.round(df["pawpularity_score"].to_numpy(dtype=np.float32), 2),
-            "photo_blur_prob": np.round(df["photo_blur_prob"].to_numpy(dtype=np.float32), 4),
-            "photo_occlusion_prob": np.round(df["photo_occlusion_prob"].to_numpy(dtype=np.float32), 4),
-            "photo_eyes_prob": np.round(df["photo_eyes_prob"].to_numpy(dtype=np.float32), 4),
-            "photo_face_prob": np.round(df["photo_face_prob"].to_numpy(dtype=np.float32), 4),
-            "photo_near_prob": np.round(df["photo_near_prob"].to_numpy(dtype=np.float32), 4),
-            "photo_cv_sharpness": np.round(df["photo_cv_sharpness"].to_numpy(dtype=np.float32), 3),
-            "photo_cv_brightness": np.round(df["photo_cv_brightness"].to_numpy(dtype=np.float32), 3),
-            "top_risk_factors_json": oof_full_df["top_risk_factors_json"].astype(str),
-            "modifiable_uplift_potential": oof_full_df["modifiable_uplift_potential"].to_numpy(dtype=np.float32),
-        }
-    )
+    cat_dict: dict[str, Any] = {
+        "PetID": df["PetID"].astype(str),
+        "RescuerID": df["RescuerID"].astype(str),
+        "Name": df["Name"].fillna("").astype(str),
+        "Type": df["Type"].astype(np.int32),
+        "TypeName": np.where(df["Type"] == 1, "Dog", "Cat"),
+        "Age": df["Age"].astype(np.int32),
+        "Breed1": df["Breed1"].astype(np.int32),
+        "Breed2": df["Breed2"].fillna(0).astype(np.int32),
+        "BreedName": [str(breeds.get(int(b), "Mixed Breed")) for b in df["Breed1"]],
+        "Gender": df["Gender"].astype(np.int32),
+        "Color1": df["Color1"].astype(np.int32),
+        "Color2": df["Color2"].fillna(0).astype(np.int32),
+        "Color3": df["Color3"].fillna(0).astype(np.int32),
+        "ColorName": [str(colors.get(int(c), "Unknown")) for c in df["Color1"]],
+        "MaturitySize": df["MaturitySize"].astype(np.int32),
+        "FurLength": df["FurLength"].astype(np.int32),
+        "Vaccinated": df["Vaccinated"].astype(np.int32),
+        "Dewormed": df["Dewormed"].astype(np.int32),
+        "Sterilized": df["Sterilized"].astype(np.int32),
+        "Health": df["Health"].astype(np.int32),
+        "Quantity": df["Quantity"].astype(np.int32),
+        "Fee": df["Fee"].astype(np.int32),
+        "State": df["State"].astype(np.int32),
+        "StateName": [str(states.get(int(s), "Malaysia")) for s in df["State"]],
+        "VideoAmt": df["VideoAmt"].fillna(0).astype(np.int32),
+        "PhotoAmt": df["PhotoAmt"].astype(np.int32),
+        "Description": df["Description"].fillna("").astype(str),
+        "primary_image_relpath": df["primary_image_relpath"].fillna("").astype(str),
+        "prob_long_stay": np.round(prob_ls, 5),
+        "pred_speed_class": pred_cls,
+        "expected_stay_days": exp_days,
+        "est_monthly_care_rm": est_rm_arr,
+        "funding_priority_score": priority,
+        "pawpularity_score": np.round(df["pawpularity_score"].to_numpy(dtype=np.float32), 2),
+    }
+    # Persist ALL 12 vision diagnostics + ALL 6 OpenCV metrics for lossless live hydration
+    for col in DIAG_FEATURE_NAMES:
+        cat_dict[col] = np.round(df[col].to_numpy(dtype=np.float32), 4)
+    for col in OPENCV_FEATURE_NAMES:
+        cat_dict[col] = np.round(df[col].to_numpy(dtype=np.float32), 4)
+
+    cat_dict["top_risk_factors_json"] = oof_full_df["top_risk_factors_json"].astype(str)
+    cat_dict["modifiable_uplift_potential"] = oof_full_df["modifiable_uplift_potential"].to_numpy(dtype=np.float32)
+
+    catalog = pd.DataFrame(cat_dict)
     catalog_path = DEFAULT_RELEASE_DIR / "shelter_catalog.parquet"
     catalog.to_parquet(catalog_path, index=False, compression="zstd", compression_level=9)
 
@@ -577,13 +646,11 @@ def main() -> int:
     emb_has = emb_npz["has_image"].astype(bool)
     emb_mat = emb_npz["embeddings"].astype(np.float16)
 
-    # Map PetID -> OOF prob_long_stay and Type
     prob_map = dict(zip(catalog["PetID"], catalog["prob_long_stay"]))
     type_map = dict(zip(catalog["PetID"], catalog["Type"]))
     probs_aligned = np.array([prob_map.get(pid, 0.0) for pid in emb_pids], dtype=np.float32)
     types_aligned = np.array([type_map.get(pid, 1) for pid in emb_pids], dtype=np.int8)
 
-    # Include high-risk pets (prob_long_stay >= 0.30) with valid photos (~5,500+ pets, < 1 MB!)
     hr_mask = emb_has & (probs_aligned >= 0.30)
     twin_path = DEFAULT_RELEASE_DIR / "twin_index.npz"
     np.savez_compressed(
@@ -595,11 +662,7 @@ def main() -> int:
     )
     print(f"[export_bundle] twin_index.npz: {int(hr_mask.sum())} high-risk pets, dim={emb_mat.shape[1]}, {twin_path.stat().st_size/1e6:.2f} MB")
 
-    # 8. Evaluate Pawpularity OOF gate + run live CPU benchmark + write manifest.json
-    paw_oof_path = WORK_DIR / "oof_pawpularity.parquet"
-    gate_paw = eval_gate.evaluate_pawpularity_oof(pd.read_parquet(paw_oof_path))
-
-    # Write preliminary manifest so inference engine can load and benchmark it
+    # 8. Assemble manifest.json with complete provenance, digests, business formulas & verified gates
     bundle_files = [
         "pawpularity_vision.onnx",
         "lgbm_long_stay.txt",
@@ -613,6 +676,8 @@ def main() -> int:
     total_bytes = 0
     for fn in bundle_files:
         p = DEFAULT_RELEASE_DIR / fn
+        if not p.exists():
+            raise FileNotFoundError(f"Missing release bundle artifact: {p}")
         sz = p.stat().st_size
         total_bytes += sz
         file_meta[fn] = {
@@ -621,16 +686,32 @@ def main() -> int:
             "sha256": sha256_file(p),
         }
 
+    g3 = gate_full["gate3_counterfactual_guard"]
+    all_gates_pass = bool(
+        gate_full["gate1_integrity_pass"]
+        and gate_full["gate2_swapguard"]["pass"]
+        and g3["pass"]
+        and gate_paw_onnx["all_gates_pass"]
+        and gate_paw_onnx["swapguard_pass"]
+        and gate_paw_pt["all_gates_pass"]
+    )
+    if not all_gates_pass:
+        raise RuntimeError("FAIL-CLOSED: Combined triage + vision gates did not all pass!")
+
     manifest: dict[str, Any] = {
-        "schema_version": "1.0.0",
-        "model_version": "furfund-ml-v1",
+        "schema_version": "1.1.0",
+        "model_version": "furfund-ml-v1.1",
         "vision_backbone": VISION_BACKBONE_REPO,
         "vision_license": "Apache-2.0",
+        "frozen_folds_sha256": sha256_file(FROZEN_RESCUER_FOLDS),
+        "pawpularity_folds_sha256": sha256_file(FROZEN_PAWPULARITY_FOLDS),
         "feature_names": ALL_FEATURES,
         "immutable_features": IMMUTABLE_FEATURES,
         "modifiable_features": MODIFIABLE_FEATURES,
         "monotonic_constraints": MONOTONE_CONSTRAINTS_MAP,
         "qwk_thresholds": prod_qwk_thresholds,
+        "business_formulas": BUSINESS_FORMULAS,
+        "vision_preprocessing": VISION_PREPROCESSING_SPEC,
         "catalog_count": int(len(catalog)),
         "twin_index_count": int(hr_mask.sum()),
         "cv_metrics": {
@@ -639,20 +720,33 @@ def main() -> int:
             "qwk": gate_full["metrics"]["qwk"],
             "brier": gate_full["metrics"]["brier"],
             "ece": gate_full["metrics"]["ece"],
-            "immutable_roc_auc": gate_full["gate3_counterfactual_guard"]["immutable_roc_auc"],
-            "modifiable_lift_roc_auc": gate_full["gate3_counterfactual_guard"]["modifiable_lift_roc_auc"],
-            "modifiable_lift_roc_ci95": gate_full["gate3_counterfactual_guard"]["modifiable_lift_roc_ci95"],
-            "pawpularity_rmse": gate_paw["metrics"]["rmse"],
-            "pawpularity_pearson_r": gate_paw["metrics"]["pearson_r"],
-            "diag_mean_auc": gate_paw["metrics"]["diag_mean_roc_auc"],
-            "diag_roc_auc": gate_paw["metrics"]["diag_roc_auc"],
+            "immutable_roc_auc": g3["immutable_roc_auc"],
+            "immutable_pr_auc": g3["immutable_pr_auc"],
+            "immutable_qwk": g3["immutable_qwk"],
+            "modifiable_lift_roc_auc": g3["modifiable_lift_roc_auc"],
+            "modifiable_lift_roc_ci95": g3["modifiable_lift_roc_ci95"],
+            "modifiable_lift_pr_auc": g3["modifiable_lift_pr_auc"],
+            "modifiable_lift_pr_ci95": g3["modifiable_lift_pr_ci95"],
+            "live_surrogate_roc_auc": full_res["live_metrics"]["live_surrogate_roc_auc"],
+            "live_surrogate_qwk": full_res["live_metrics"]["live_surrogate_qwk"],
+            "pawpularity_rmse": gate_paw_onnx["metrics"]["rmse"],
+            "pawpularity_pearson_r": gate_paw_onnx["metrics"]["pearson_r"],
+            "diag_mean_auc": gate_paw_onnx["metrics"]["diag_mean_roc_auc"],
+            "diag_roc_auc": gate_paw_onnx["metrics"]["diag_roc_auc"],
+            "pawpularity_onnx_rmse": gate_paw_onnx["metrics"]["rmse"],
+            "pawpularity_onnx_pearson_r": gate_paw_onnx["metrics"]["pearson_r"],
+            "pawpularity_onnx_diag_mean_auc": gate_paw_onnx["metrics"]["diag_mean_roc_auc"],
+            "pawpularity_pytorch_rmse": gate_paw_pt["metrics"]["rmse"],
+            "pawpularity_pytorch_pearson_r": gate_paw_pt["metrics"]["pearson_r"],
+            "pawpularity_pytorch_diag_mean_auc": gate_paw_pt["metrics"]["diag_mean_roc_auc"],
+            "vision_eval_label": "5-fold ONNX OOF (inner-val selected, zero outer-fold peeking)",
         },
         "gates": {
-            "rescuer_zero_leakage": True,
+            "rescuer_zero_leakage": bool(gate_full["fold_audit"]["leaked_rescuers"] == 0),
             "swapguard_pass": bool(gate_full["gate2_swapguard"]["pass"]),
-            "counterfactual_guard_pass": bool(gate_full["gate3_counterfactual_guard"]["pass"]),
-            "pawpularity_swapguard_pass": bool(gate_paw["gate2_swapguard"]["pass"]),
-            "all_gates_pass": bool(gate_full["all_gates_pass"] and gate_paw["all_gates_pass"]),
+            "counterfactual_guard_pass": bool(g3["pass"]),
+            "pawpularity_swapguard_pass": bool(gate_paw_onnx["swapguard_pass"]),
+            "all_gates_pass": all_gates_pass,
         },
         "files": file_meta,
         "cpu_benchmark": {},
@@ -660,21 +754,23 @@ def main() -> int:
     manifest_path = DEFAULT_RELEASE_DIR / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-    # Live CPU latency & RAM benchmark using FurFundInferenceEngine
-    from ml.inference import FurFundInferenceEngine
+    # Live standalone zero-PyTorch CPU latency & RSS RAM benchmark via clean subprocess
+    import subprocess
 
-    engine = FurFundInferenceEngine(DEFAULT_RELEASE_DIR)
-    bench = engine.benchmark_cpu(n_iters=40)
-    total_bytes_with_manifest = total_bytes + manifest_path.stat().st_size
-    bench["bundle_mb"] = round(total_bytes_with_manifest / (1024 * 1024), 3)
-    manifest["cpu_benchmark"] = bench
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    bench_proc = subprocess.run(
+        [sys.executable, str(ROOT / "src" / "ml" / "benchmark_release.py")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    bench = json.loads(bench_proc.stdout.strip().splitlines()[-1])
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    # Save experiment summaries for tools/record.py
     exp_summary = {
         "immutable": {"gate": gate_imm, "wall_s": imm_res["wall_s"]},
-        "full": {"gate": gate_full, "wall_s": full_res["wall_s"]},
-        "pawpularity": {"gate": gate_paw},
+        "full": {"gate": gate_full, "live_metrics": full_res["live_metrics"], "wall_s": full_res["wall_s"]},
+        "pawpularity_onnx": {"gate": gate_paw_onnx},
+        "pawpularity_pytorch": {"gate": gate_paw_pt},
         "benchmark": bench,
     }
     (WORK_DIR / "triage_train_summary.json").write_text(json.dumps(exp_summary, indent=2), encoding="utf-8")

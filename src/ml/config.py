@@ -216,9 +216,44 @@ FEATURE_LABELS: dict[str, str] = {
 for _i in range(TEXT_SVD_DIM):
     FEATURE_LABELS[f"text_svd_{_i}"] = f"Story Semantic Theme #{_i + 1}"
 
-# AdoptionSpeed class -> expected stay days midpoint (PetFinder.my official definitions)
-# 0: same day (0.5d), 1: 1-7d (4d), 2: 8-30d (19d), 3: 31-90d (60d), 4: >100d (150d)
-SPEED_CLASS_EXPECTED_DAYS = {0: 0.5, 1: 4.0, 2: 19.0, 3: 60.0, 4: 150.0}
+# Canonical versioned business formulas shared identically with pf-webapp via manifest.json
+SPEED_CLASS_EXPECTED_DAYS: dict[int, float] = {0: 1.0, 1: 5.0, 2: 18.0, 3: 60.0, 4: 150.0}
+
+CARE_COST_RM_SPEC: dict[str, object] = {
+    "dog_base_by_size": {"1": 150.0, "2": 190.0, "3": 240.0, "4": 290.0},
+    "cat_base_by_size": {"1": 110.0, "2": 125.0, "3": 140.0, "4": 155.0},
+    "default_size": 2,
+    "health_surcharge": {"1": 0.0, "2": 120.0, "3": 320.0},
+    "preventive_monthly_amortized": {
+        "unvaccinated_or_unknown": 25.0,
+        "undewormed_or_unknown": 10.0,
+        "unsterilized_or_unknown": 35.0,
+    },
+    "quantity_sublinear_factor": 0.55,
+    "quantity_cap": 8,
+}
+
+BUSINESS_FORMULAS: dict[str, object] = {
+    "version": "1.0",
+    "speed_class_expected_days": {str(k): int(v) for k, v in SPEED_CLASS_EXPECTED_DAYS.items()},
+    "care_cost_rm": CARE_COST_RM_SPEC,
+}
+
+VISION_PREPROCESSING_SPEC: dict[str, object] = {
+    "version": "1.0",
+    "onnx_input_size": VISION_IMAGE_SIZE,
+    "onnx_color_order": "RGB",
+    "onnx_resize_interpolation": "cv2.INTER_AREA",
+    "imagenet_mean": list(IMAGENET_MEAN),
+    "imagenet_std": list(IMAGENET_STD),
+    "opencv_max_side": 256,
+    "opencv_resize_interpolation": "cv2.INTER_AREA",
+    "opencv_brightness_channel": "grayscale_mean_div_255",
+    "opencv_contrast_channel": "grayscale_std_div_255",
+    "opencv_sharpness_formula": "log1p(max(0.0, var(Laplacian(gray, CV_64F))))",
+    "opencv_saturation_channel": "hsv_s_mean_div_255",
+    "opencv_canny_thresholds": [80, 180],
+}
 
 
 def estimate_monthly_care_rm(
@@ -232,33 +267,26 @@ def estimate_monthly_care_rm(
 ) -> float:
     """Transparent Malaysian Ringgit (RM) monthly shelter care-cost baseline.
 
-    Grounded in Malaysian shelter benchmarks (food, litter/boarding, routine preventive vet):
-    - Base monthly boarding + food: Dog Small=150, Med=190, Large=240, XL=290; Cat=110-145 RM.
-    - Injury/health surcharge: Minor injury +120 RM, Serious injury +320 RM.
-    - Unfinished preventive care amortized monthly: Unvaccinated +25, Undewormed +10, Unsterilized +35.
-    - Multi-pet litter scaling: sublinear (1 + 0.55 * (qty - 1)), capped at qty=8.
+    Uses exact canonical coefficients from CARE_COST_RM_SPEC (exported to manifest.json
+    under business_formulas.care_cost_rm so pf-webapp computes identical RM values).
     """
+    spec = CARE_COST_RM_SPEC
     is_dog = int(pet_type) == 1
-    size = int(maturity_size) if int(maturity_size) in (1, 2, 3, 4) else 2
-    if is_dog:
-        base_map = {1: 150.0, 2: 190.0, 3: 240.0, 4: 290.0}
-    else:
-        base_map = {1: 110.0, 2: 125.0, 3: 140.0, 4: 155.0}
-    monthly = base_map[size]
+    size_key = str(int(maturity_size)) if int(maturity_size) in (1, 2, 3, 4) else str(spec["default_size"])
+    base_table = spec["dog_base_by_size"] if is_dog else spec["cat_base_by_size"]
+    monthly = float(base_table[size_key])
 
-    h = int(health)
-    if h == 2:
-        monthly += 120.0
-    elif h == 3:
-        monthly += 320.0
+    health_table = spec["health_surcharge"]
+    monthly += float(health_table.get(str(int(health)), 0.0))
 
+    prev = spec["preventive_monthly_amortized"]
     if int(vaccinated) != 1:
-        monthly += 25.0
+        monthly += float(prev["unvaccinated_or_unknown"])
     if int(dewormed) != 1:
-        monthly += 10.0
+        monthly += float(prev["undewormed_or_unknown"])
     if int(sterilized) != 1:
-        monthly += 35.0
+        monthly += float(prev["unsterilized_or_unknown"])
 
-    qty = max(1, min(int(quantity), 8))
-    scale = 1.0 + 0.55 * (qty - 1)
+    qty = max(1, min(int(quantity), int(spec["quantity_cap"])))
+    scale = 1.0 + float(spec["quantity_sublinear_factor"]) * (qty - 1)
     return round(monthly * scale, 2)
