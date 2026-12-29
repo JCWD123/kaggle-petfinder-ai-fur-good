@@ -1,0 +1,312 @@
+"""Pydantic v2 API schemas matching MODEL_CONTRACT.md."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field, ConfigDict
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    model_loaded: bool
+    mode: Literal["live_ml", "demo_fallback"]
+    catalog_count: int
+    bundle_mb: float
+    uptime_s: float
+    sqlite_wal: bool
+    artifacts_dir: str
+    data_dir_available: bool
+
+
+class ShapFactor(BaseModel):
+    feature: str
+    label: str
+    group: Literal["immutable", "modifiable"]
+    shap_value: float
+    current_value: Any
+
+
+class MilestoneItem(BaseModel):
+    id: str
+    label: str
+    label_bm: str
+    amount_rm: float
+    description: str
+    risk_reduction_pct: float
+    funded_rm: float = 0.0
+    is_funded: bool = False
+
+
+class RescuerSummary(BaseModel):
+    rescuer_id: str
+    display_name: str
+    pet_count: int
+    high_risk_count: int
+    avg_long_stay_risk: float
+    total_monthly_rm_at_risk: float
+    dominant_state: str
+    dog_count: int
+    cat_count: int
+    sample_pet_ids: list[str]
+
+
+class PetCard(BaseModel):
+    pet_id: str
+    rescuer_id: str
+    name: str
+    type: int
+    type_name: str
+    age: int
+    breed1: int
+    breed_name: str
+    gender: int
+    gender_name: str
+    color1: int
+    color_name: str
+    maturity_size: int
+    fur_length: int
+    vaccinated: int
+    dewormed: int
+    sterilized: int
+    health: int
+    health_name: str
+    quantity: int
+    fee: float
+    state: int
+    state_name: str
+    photo_amt: int
+    description: str
+    image_url: str
+    has_image: bool
+    prob_long_stay: float
+    pred_speed_class: int
+    expected_stay_days: float
+    est_monthly_care_rm: float
+    funding_priority_score: float
+    pawpularity_score: float | None = None
+    modifiable_uplift_potential: float
+    urgency_tier: Literal["urgent", "watch", "healthy"]
+    funded_rm: float = 0.0
+    goal_rm: float = 435.0
+    top_risk_factors: list[ShapFactor] = Field(default_factory=list)
+
+
+class PetListResponse(BaseModel):
+    mode: Literal["live_ml", "demo_fallback"]
+    total: int
+    limit: int
+    offset: int
+    items: list[PetCard]
+    featured_examples: list[PetCard] = Field(default_factory=list)
+    available_states: list[str] = Field(default_factory=list)
+
+
+class CounterfactualRecommendation(BaseModel):
+    lever: str
+    label: str
+    current_value: Any
+    target_value: Any
+    estimated_risk_drop: float
+    action_tip: str
+
+
+class CounterfactualResult(BaseModel):
+    baseline_prob: float
+    simulated_prob: float
+    risk_delta: float
+    relative_drop_pct: float
+    immutable_locked: list[str]
+    modifiable_changes: dict[str, Any]
+    recommendations: list[CounterfactualRecommendation]
+    simpsons_paradox_note: str
+
+
+class PetDetailResponse(BaseModel):
+    mode: Literal["live_ml", "demo_fallback"]
+    pet: PetCard
+    photo_diagnostics: dict[str, float]
+    shap_base_value: float
+    shap_contributions: list[ShapFactor]
+    counterfactual: CounterfactualResult
+    milestones: list[MilestoneItem]
+    recent_pledges: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ScorePetRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    pet_id: str | None = None
+    name: str = "Shelter Pet"
+    # Immutable biological / clinical traits
+    type: int = Field(default=1, ge=1, le=2)
+    age: int = Field(default=18, ge=0, le=300)
+    breed1: int = 307
+    breed2: int = 0
+    gender: int = Field(default=1, ge=1, le=3)
+    color1: int = 1
+    color2: int = 0
+    color3: int = 0
+    maturity_size: int = Field(default=2, ge=1, le=4)
+    fur_length: int = Field(default=1, ge=1, le=3)
+    vaccinated: int = Field(default=3, ge=1, le=3)
+    dewormed: int = Field(default=3, ge=1, le=3)
+    sterilized: int = Field(default=3, ge=1, le=3)
+    health: int = Field(default=1, ge=1, le=3)
+    quantity: int = Field(default=1, ge=1, le=20)
+    state: int = 41326
+    # Modifiable listing factors
+    fee: float = Field(default=0.0, ge=0.0, le=5000.0)
+    photo_amt: int = Field(default=1, ge=0, le=30)
+    description: str = ""
+    pawpularity_score: float = Field(default=38.0, ge=0.0, le=100.0)
+    photo_blur_prob: float = Field(default=0.15, ge=0.0, le=1.0)
+    photo_occlusion_prob: float = Field(default=0.20, ge=0.0, le=1.0)
+    photo_eyes_prob: float = Field(default=0.65, ge=0.0, le=1.0)
+    photo_face_prob: float = Field(default=0.75, ge=0.0, le=1.0)
+    photo_near_prob: float = Field(default=0.60, ge=0.0, le=1.0)
+    photo_cv_sharpness: float = Field(default=120.0, ge=0.0, le=10000.0)
+    photo_cv_brightness: float = Field(default=125.0, ge=0.0, le=255.0)
+    # Optional counterfactual override values (strictly modifiable only!)
+    sim_photo_amt: int | None = Field(default=None, ge=0, le=30)
+    sim_pawpularity_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    sim_resolve_unknown_medical: bool = False
+    sim_add_story_and_cta: bool = False
+    sim_fee: float | None = Field(default=None, ge=0.0, le=5000.0)
+    care_cost_multiplier: float = Field(default=1.0, ge=0.5, le=3.0)
+
+
+class ScorePetResponse(BaseModel):
+    mode: Literal["live_ml", "demo_fallback"]
+    latency_ms: float
+    prob_long_stay: float
+    pred_speed_class: int
+    expected_stay_days: float
+    est_monthly_care_rm: float
+    funding_priority_score: float
+    urgency_tier: Literal["urgent", "watch", "healthy"]
+    shap_base_value: float
+    shap_contributions: list[ShapFactor]
+    counterfactual: CounterfactualResult
+
+
+class PhotoDiagnosticItem(BaseModel):
+    name: str
+    probability: float
+    status: Literal["good", "warning", "issue"]
+    tip: str
+
+
+class ShelterTwinMatch(BaseModel):
+    pet_id: str
+    name: str
+    type_name: str
+    breed_name: str
+    age: int
+    state_name: str
+    prob_long_stay: float
+    est_monthly_care_rm: float
+    similarity_score: float
+    image_url: str
+    recommended_milestone_rm: float = 25.0
+    match_reason: str
+
+
+class ScorePhotoResponse(BaseModel):
+    mode: Literal["live_ml", "demo_fallback"]
+    latency_ms: float
+    pawpularity_score: float
+    diagnostics: list[PhotoDiagnosticItem]
+    diagnostics_map: dict[str, float]
+    cv_metrics: dict[str, float]
+    auto_enhanced: bool = False
+    enhanced_pawpularity_score: float | None = None
+    pawpularity_delta: float | None = None
+    enhanced_diagnostics: list[PhotoDiagnosticItem] | None = None
+    enhanced_image_base64: str | None = None
+    enhancement_notes: list[str] = Field(default_factory=list)
+    shelter_twins: list[ShelterTwinMatch] = Field(default_factory=list)
+
+
+class PledgeCreateRequest(BaseModel):
+    pet_id: str | None = None
+    pet_name: str = "Shelter Pet"
+    rescuer_id: str | None = None
+    campaign_id: str | None = None
+    milestone_id: str = "deworming"
+    milestone_label: str = "Deworming & Flea Care"
+    amount_rm: float = Field(gt=0.0, le=50000.0)
+    donor_name: str = Field(default="Kind Malaysian Donor", max_length=80)
+    pledge_type: Literal["milestone", "glow_up", "campaign_bundle"] = "milestone"
+    note: str = Field(default="", max_length=280)
+    bundled_pet_ids: list[str] = Field(default_factory=list)
+
+
+class ImpactReceipt(BaseModel):
+    receipt_id: str
+    timestamp_utc: str
+    pet_id: str | None
+    pet_name: str
+    milestone_id: str
+    milestone_label: str
+    amount_rm: float
+    donor_name: str
+    pledge_type: str
+    estimated_risk_reduction_pct: float
+    pet_total_funded_rm: float
+    pet_goal_rm: float
+    verified_storage: Literal["sqlite_wal"] = "sqlite_wal"
+    transparency_note: str
+
+
+class PledgeResponse(BaseModel):
+    status: Literal["recorded"]
+    receipt: ImpactReceipt
+
+
+class CampaignsResponse(BaseModel):
+    total_pledged_rm: float
+    total_pledges: int
+    unique_pets_funded: int
+    sqlite_wal: bool
+    campaigns: list[dict[str, Any]]
+    recent_pledges: list[dict[str, Any]]
+
+
+class CopyPolishRequest(BaseModel):
+    pet_name: str = "Shelter Pet"
+    type_name: str = "Dog"
+    breed_name: str = "Mixed Breed"
+    age_months: int = 12
+    state_name: str = "Selangor"
+    prob_long_stay: float = 0.5
+    top_needs: list[str] = Field(default_factory=list)
+    draft_text: str = ""
+    language: Literal["en", "bm", "both"] = "both"
+    # Strictly optional BYOK fields — never persisted or logged
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+
+
+class CopyPolishResponse(BaseModel):
+    source: Literal["deterministic_ml_template", "byok_llm"]
+    headline_en: str
+    caption_en: str
+    headline_bm: str
+    caption_bm: str
+    cta_line: str
+    cost_usd: float
+    note: str
+
+
+class EconomicsMetricsResponse(BaseModel):
+    mode: Literal["live_ml", "demo_fallback"]
+    latency_ms: dict[str, float]
+    rss_memory_mb: float
+    bundle_mb: float
+    catalog_count: int
+    hosting_economics: dict[str, Any]
+    cv_audit: dict[str, Any]
+    simpsons_paradox_note: str
+    sqlite_wal: bool
+    uptime_s: float
