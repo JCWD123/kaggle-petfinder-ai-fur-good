@@ -229,11 +229,11 @@ STANDARD_MILESTONES = [
     },
 ]
 
-# Canonical AdoptionSpeed class -> expected stay days midpoint (matches src/ml/config.py:221)
+# Canonical AdoptionSpeed class -> expected stay days midpoint (matches src/ml/config.py & manifest.json)
 SPEED_CLASS_DAYS: dict[int, float] = {
-    0: 0.5,
-    1: 4.0,
-    2: 19.0,
+    0: 1.0,
+    1: 5.0,
+    2: 18.0,
     3: 60.0,
     4: 150.0,
 }
@@ -241,12 +241,15 @@ SPEED_CLASS_DAYS: dict[int, float] = {
 DEFAULT_CARE_COST_FORMULAS: dict[str, Any] = {
     "dog_base_by_size": {"1": 150.0, "2": 190.0, "3": 240.0, "4": 290.0},
     "cat_base_by_size": {"1": 110.0, "2": 125.0, "3": 140.0, "4": 155.0},
-    "health_surcharge": {"2": 120.0, "3": 320.0},
-    "unvaccinated_amortized_rm": 25.0,
-    "undewormed_amortized_rm": 10.0,
-    "unsterilized_amortized_rm": 35.0,
-    "litter_step": 0.55,
-    "litter_qty_cap": 8,
+    "default_size": 2,
+    "health_surcharge": {"1": 0.0, "2": 120.0, "3": 320.0},
+    "preventive_monthly_amortized": {
+        "unvaccinated_or_unknown": 25.0,
+        "undewormed_or_unknown": 10.0,
+        "unsterilized_or_unknown": 35.0,
+    },
+    "quantity_sublinear_factor": 0.55,
+    "quantity_cap": 8,
 }
 
 
@@ -261,10 +264,11 @@ def estimate_monthly_care_rm(
     base_multiplier: float = 1.0,
     formulas: dict[str, Any] | None = None,
 ) -> float:
-    """Canonical Malaysian RM monthly shelter care-cost baseline (100% parity with src/ml/config.py)."""
+    """Canonical Malaysian RM monthly shelter care-cost baseline (100% parity with manifest.json & src/ml/config.py)."""
     cfg = formulas or DEFAULT_CARE_COST_FORMULAS
     is_dog = int(pet_type) == 1
-    size = int(maturity_size) if int(maturity_size) in (1, 2, 3, 4) else 2
+    default_size = int(cfg.get("default_size", 2))
+    size = int(maturity_size) if int(maturity_size) in (1, 2, 3, 4) else default_size
 
     base_map = cfg.get("dog_base_by_size" if is_dog else "cat_base_by_size") or (
         DEFAULT_CARE_COST_FORMULAS["dog_base_by_size" if is_dog else "cat_base_by_size"]
@@ -278,15 +282,26 @@ def estimate_monthly_care_rm(
     elif h in health_map:
         monthly += float(health_map[h])
 
-    if int(vaccinated) != 1:
-        monthly += float(cfg.get("unvaccinated_amortized_rm", 25.0))
-    if int(dewormed) != 1:
-        monthly += float(cfg.get("undewormed_amortized_rm", 10.0))
-    if int(sterilized) != 1:
-        monthly += float(cfg.get("unsterilized_amortized_rm", 35.0))
+    prev = cfg.get("preventive_monthly_amortized") if isinstance(cfg.get("preventive_monthly_amortized"), dict) else {}
+    unvacc_rm = float(
+        prev.get("unvaccinated_or_unknown", cfg.get("unvaccinated_amortized_rm", 25.0))
+    )
+    undeworm_rm = float(
+        prev.get("undewormed_or_unknown", cfg.get("undewormed_amortized_rm", 10.0))
+    )
+    unsteril_rm = float(
+        prev.get("unsterilized_or_unknown", cfg.get("unsterilized_amortized_rm", 35.0))
+    )
 
-    qty_cap = int(cfg.get("litter_qty_cap", 8))
-    litter_step = float(cfg.get("litter_step", 0.55))
+    if int(vaccinated) != 1:
+        monthly += unvacc_rm
+    if int(dewormed) != 1:
+        monthly += undeworm_rm
+    if int(sterilized) != 1:
+        monthly += unsteril_rm
+
+    qty_cap = int(cfg.get("quantity_cap", cfg.get("litter_qty_cap", 8)))
+    litter_step = float(cfg.get("quantity_sublinear_factor", cfg.get("litter_step", 0.55)))
     qty = max(1, min(int(quantity), qty_cap))
     scale = 1.0 + litter_step * (qty - 1)
     return round(monthly * scale * float(base_multiplier), 2)

@@ -581,12 +581,56 @@ class TestFurFundWebAppAPI(unittest.TestCase):
             self.assertEqual(r_to.status_code, 504)
 
     def test_15_canonical_care_cost_and_risk_per_rm_sorting(self) -> None:
-        """Verify exact src/ml/config.py care cost & stay days parity (P1-1) and honest risk_per_rm sort (P0-6)."""
-        self.assertEqual(SPEED_CLASS_DAYS, {0: 0.5, 1: 4.0, 2: 19.0, 3: 60.0, 4: 150.0})
+        """Verify exact manifest.json/src/ml/config.py care cost & stay days parity (P1-1) and risk_per_rm sort."""
+        self.assertEqual(SPEED_CLASS_DAYS, {0: 1.0, 1: 5.0, 2: 18.0, 3: 60.0, 4: 150.0})
         # Dog, Medium(2), Healthy(1), Qty 1, Unvaccinated(3), Undewormed(3), Unsterilized(3): 190 + 25 + 10 + 35 = 260.0
         self.assertEqual(estimate_monthly_care_rm(1, 2, 1, 1, 3, 3, 3), 260.0)
         # Cat, Small(1), Serious Injury(3), Qty 2, all confirmed(1): (110 + 320) * 1.55 = 666.5
         self.assertEqual(estimate_monthly_care_rm(2, 1, 3, 2, 1, 1, 1), 666.5)
+
+        # Verify nested manifest.json["business_formulas"]["care_cost_rm"] overrides genuinely take effect
+        custom_care_cfg = {
+            "dog_base_by_size": {"1": 100.0, "2": 200.0, "3": 300.0, "4": 400.0},
+            "cat_base_by_size": {"1": 80.0, "2": 100.0, "3": 120.0, "4": 140.0},
+            "default_size": 3,
+            "health_surcharge": {"1": 0.0, "2": 50.0, "3": 150.0},
+            "preventive_monthly_amortized": {
+                "unvaccinated_or_unknown": 40.0,
+                "undewormed_or_unknown": 15.0,
+                "unsterilized_or_unknown": 45.0,
+            },
+            "quantity_sublinear_factor": 0.5,
+            "quantity_cap": 3,
+        }
+        # Dog with invalid size 0 -> default_size 3 (300) + health 2 (50) + all preventive (100) = 450;
+        # Qty 5 capped at quantity_cap 3 -> scale = 1 + 0.5 * 2 = 2.0 -> 900.0
+        self.assertEqual(estimate_monthly_care_rm(1, 0, 2, 5, 3, 3, 3, formulas=custom_care_cfg), 900.0)
+
+        # Verify 0 discrepancies across ALL 14,993 rows of production shelter_catalog.parquet when present
+        release_dir = Path(r"D:\kaggle-petfinder-ai-fur-good\artifacts\release")
+        cat_path = release_dir / "shelter_catalog.parquet"
+        man_path = release_dir / "manifest.json"
+        if cat_path.exists() and man_path.exists():
+            manifest = json.loads(man_path.read_text(encoding="utf-8"))
+            bf = manifest["business_formulas"]
+            care_cfg = bf["care_cost_rm"]
+            df = pd.read_parquet(cat_path)
+            self.assertEqual(len(df), 14993)
+            recalc_rm = np.array(
+                [
+                    estimate_monthly_care_rm(int(t), int(ms), int(h), int(q), int(v), int(d), int(s), formulas=care_cfg)
+                    for t, ms, h, q, v, d, s in zip(
+                        df["Type"], df["MaturitySize"], df["Health"], df["Quantity"],
+                        df["Vaccinated"], df["Dewormed"], df["Sterilized"],
+                    )
+                ],
+                dtype=np.float64,
+            )
+            recalc_days = np.array([SPEED_CLASS_DAYS[int(c)] for c in df["pred_speed_class"]], dtype=np.float64)
+            rm_mismatches = int(np.sum(np.abs(recalc_rm - df["est_monthly_care_rm"].to_numpy(dtype=np.float64)) > 1e-2))
+            day_mismatches = int(np.sum(np.abs(recalc_days - df["expected_stay_days"].to_numpy(dtype=np.float64)) > 1e-2))
+            self.assertEqual(rm_mismatches, 0, msg=f"Found {rm_mismatches} care-cost discrepancies vs shelter_catalog.parquet")
+            self.assertEqual(day_mismatches, 0, msg=f"Found {day_mismatches} stay-day discrepancies vs shelter_catalog.parquet")
 
         r = self.client.get("/api/catalog/pets?sort_by=risk_per_rm&limit=10")
         self.assertEqual(r.status_code, 200)
