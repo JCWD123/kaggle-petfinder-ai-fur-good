@@ -157,15 +157,30 @@ class ScorePetRequest(BaseModel):
     # Modifiable listing factors
     fee: float = Field(default=0.0, ge=0.0, le=5000.0)
     photo_amt: int = Field(default=1, ge=0, le=30)
+    video_amt: int = Field(default=0, ge=0, le=10)
     description: str = ""
-    pawpularity_score: float = Field(default=38.0, ge=0.0, le=100.0)
-    photo_blur_prob: float = Field(default=0.15, ge=0.0, le=1.0)
-    photo_occlusion_prob: float = Field(default=0.20, ge=0.0, le=1.0)
-    photo_eyes_prob: float = Field(default=0.65, ge=0.0, le=1.0)
-    photo_face_prob: float = Field(default=0.75, ge=0.0, le=1.0)
-    photo_near_prob: float = Field(default=0.60, ge=0.0, le=1.0)
-    photo_cv_sharpness: float = Field(default=120.0, ge=0.0, le=10000.0)
-    photo_cv_brightness: float = Field(default=125.0, ge=0.0, le=255.0)
+    sent_score: float | None = None
+    sent_magnitude: float | None = None
+    sent_n_sentences: float | None = None
+    pawpularity_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    photo_subject_focus_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_eyes_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_face_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_near_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_action_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_accessory_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_group_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_collage_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_human_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_occlusion_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_info_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_blur_prob: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_cv_sharpness: float | None = Field(default=None, ge=0.0, le=50000.0)
+    photo_cv_brightness: float | None = Field(default=None, ge=0.0, le=255.0)
+    photo_cv_contrast: float | None = Field(default=None, ge=0.0, le=255.0)
+    photo_cv_saturation: float | None = Field(default=None, ge=0.0, le=255.0)
+    photo_cv_aspect_ratio: float | None = Field(default=None, ge=0.05, le=20.0)
+    photo_cv_edge_density: float | None = Field(default=None, ge=0.0, le=1.0)
     # Optional counterfactual override values (strictly modifiable only!)
     sim_photo_amt: int | None = Field(default=None, ge=0, le=30)
     sim_pawpularity_score: float | None = Field(default=None, ge=0.0, le=100.0)
@@ -307,6 +322,7 @@ class EconomicsMetricsResponse(BaseModel):
     catalog_count: int
     hosting_economics: dict[str, Any]
     cv_audit: dict[str, Any]
+    cpu_benchmark: dict[str, Any] = Field(default_factory=dict)
     simpsons_paradox_note: str
     sqlite_wal: bool
     uptime_s: float

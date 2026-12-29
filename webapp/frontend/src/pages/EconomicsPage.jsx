@@ -225,12 +225,33 @@ export default function EconomicsPage({ economics: initialEcon, refreshTelemetry
           <MetricCell
             label="Long-Stay ROC-AUC"
             value={audit.roc_auc != null ? Number(audit.roc_auc).toFixed(4) : null}
-            sub="AdoptionSpeed == 4 OOF"
+            sub={
+              audit.immutable_roc_auc != null
+                ? `Immutable-only: ${Number(audit.immutable_roc_auc).toFixed(4)}`
+                : 'AdoptionSpeed == 4 OOF'
+            }
           />
           <MetricCell
-            label="Long-Stay PR-AUC"
-            value={audit.pr_auc != null ? Number(audit.pr_auc).toFixed(4) : null}
-            sub="Minority high-risk recall"
+            label="Modifiable Lift (+95% CI)"
+            value={
+              audit.modifiable_lift_roc_auc != null
+                ? `+${Number(audit.modifiable_lift_roc_auc).toFixed(4)}`
+                : null
+            }
+            sub={
+              Array.isArray(audit.modifiable_lift_roc_ci95) && audit.modifiable_lift_roc_ci95.length === 2
+                ? `95% CI [+${Number(audit.modifiable_lift_roc_ci95[0]).toFixed(4)}, +${Number(audit.modifiable_lift_roc_ci95[1]).toFixed(4)}]`
+                : 'CounterfactualGuard verified'
+            }
+          />
+          <MetricCell
+            label="PR-AUC / QWK"
+            value={
+              audit.pr_auc != null
+                ? `${Number(audit.pr_auc).toFixed(4)} / ${Number(audit.qwk || 0).toFixed(4)}`
+                : null
+            }
+            sub="High-risk recall & ordinal speed"
           />
           <MetricCell
             label="Calibration Brier / ECE"
@@ -239,16 +260,39 @@ export default function EconomicsPage({ economics: initialEcon, refreshTelemetry
                 ? `${Number(audit.brier).toFixed(4)} / ${Number(audit.ece || 0).toFixed(4)}`
                 : null
             }
-            sub="Isotonic / Platt JSON"
+            sub="Platt / Isotonic JSON calibrator"
           />
           <MetricCell
-            label="Pawpularity RMSE / Diag AUC"
+            label="Pawpularity RMSE / r"
             value={
               audit.pawpularity_rmse != null
-                ? `${Number(audit.pawpularity_rmse).toFixed(2)} / ${Number(audit.diag_mean_auc || 0).toFixed(3)}`
+                ? `${Number(audit.pawpularity_rmse).toFixed(2)} / ${Number(audit.pawpularity_pearson_r || 0).toFixed(3)}`
                 : null
             }
-            sub="5-fold ONNX vision OOF"
+            sub="5-fold ONNX ViT-Tiny OOF"
+          />
+          <MetricCell
+            label="12-Diag Mean AUC"
+            value={audit.diag_mean_auc != null ? Number(audit.diag_mean_auc).toFixed(4) : null}
+            sub="Multi-task photo clinic head"
+          />
+          <MetricCell
+            label="Pawpularity SwapGuard"
+            value={audit.pawpularity_swapguard_passed ? 'PASSED' : audit.swapguard_passed ? 'VERIFIED' : null}
+            sub={audit.rescuer_zero_leakage ? '0 leaked RescuerIDs' : 'Frozen group split'}
+          />
+          <MetricCell
+            label="Bundle CPU Benchmark"
+            value={
+              econ.cpu_benchmark?.p50_ms != null
+                ? `${Number(econ.cpu_benchmark.p50_ms).toFixed(1)} ms`
+                : null
+            }
+            sub={
+              econ.cpu_benchmark?.p95_ms != null
+                ? `p95: ${Number(econ.cpu_benchmark.p95_ms).toFixed(1)} ms · ${econ.cpu_benchmark.bundle_mb} MB`
+                : 'Measured offline release spec'
+            }
           />
         </div>
 

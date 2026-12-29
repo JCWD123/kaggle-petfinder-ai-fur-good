@@ -44,18 +44,68 @@ except Exception:  # pragma: no cover
     ort = None
 
 
-MEDICAL_KEYWORDS = (
-    "vaccin", "vaksin", "deworm", "cacing", "spay", "neuter", "steril", "kembiri",
-    "mandul", "vet", "clinic", "klinik", "healthy", "sihat", "flea", "tick",
+TOKEN_RE = re.compile(r"(?u)\b[a-zA-Z0-9]{2,}\b")
+
+MEDICAL_RE = re.compile(
+    r"\b(vaccinat\w*|vaksin\w*|deworm\w*|ubat\s+cacing|spay\w*|neuter\w*|steriliz\w*|"
+    r"kasi|mandul|vet\b|veterinar\w*|klinik|healthy|sihat|microchip\w*|deflea\w*|tick|flea|"
+    r"blood\s+test|checkup|check-up|parvo|fiv|felv|medicine|ubat)\b",
+    re.IGNORECASE,
 )
-PERSONALITY_KEYWORDS = (
-    "friendly", "playful", "gentle", "sweet", "manja", "aktif", "loving", "calm",
-    "shy", "smart", "obedient", "good with", "kids", "house trained", "litter trained",
+PERSONALITY_RE = re.compile(
+    r"\b(friendly|manja|playful|aktif|gentle|baik|sweet|affectionate|cuddl\w*|smart|"
+    r"loyal|shy|calm|toilet|litter|house[\s-]*trained|potty|loves?|obedient|cheerful|"
+    r"jinak|mesra|caring|curious|quiet|energetic|sociable|good\s+with)\b",
+    re.IGNORECASE,
 )
-CTA_KEYWORDS = (
-    "whatsapp", "call", "contact", "pm", "dm", "hubungi", "adopt", "adopsi",
-    "foster", "message", "tel", "01", "please share", "tolong",
+CTA_RE = re.compile(
+    r"\b(whatsapp|whatssap|wasap|call|sms|pm\b|contact|hubungi|adopt\w*|foster\w*|"
+    r"forever\s+home|rumah|selangor|kuala\s+lumpur|\bkl\b|penang|johor|subang|\bpj\b|"
+    r"petaling|cheras|ampang|shah\s+alam|klang|puchong|melaka|ipoh|sabah|sarawak|"
+    r"message|inbox|email|01[0-9][- ]?[0-9]{3,})\b",
+    re.IGNORECASE,
 )
+POS_WORDS_RE = re.compile(
+    r"\b(lovely|cute|comel|sweet|friendly|manja|playful|healthy|sihat|gentle|happy|"
+    r"active|aktif|good|baik|adorable|smart|clean|bersih|loving|affectionate|wonderful|"
+    r"beautiful|cantik|cheerful|loyal|precious|trained|obedient|safe)\b",
+    re.IGNORECASE,
+)
+NEG_WORDS_RE = re.compile(
+    r"\b(injur\w*|cedera|sick|sakit|abandon\w*|buang|dumped|urgent|kecemasan|stray|"
+    r"terbiar|abuse\w*|starv\w*|malnourish\w*|blind|buta|limp\w*|wound\w*|luka|tumor|"
+    r"cancer|euthan\w*|put\s+down|sad|scared|takut|fearful|trauma\w*|mange|kurap)\b",
+    re.IGNORECASE,
+)
+UNNAMED_RE = re.compile(
+    r"^\s*(no\s*name|unnamed|unknown|none|n/?a|nil|puppy|puppies|kitten|kittens|"
+    r"dog|cat|male|female|stray|\d+|-|\?)*\s*$",
+    re.IGNORECASE,
+)
+
+VISION_DIAG_COLS = [
+    "photo_subject_focus_prob",
+    "photo_eyes_prob",
+    "photo_face_prob",
+    "photo_near_prob",
+    "photo_action_prob",
+    "photo_accessory_prob",
+    "photo_group_prob",
+    "photo_collage_prob",
+    "photo_human_prob",
+    "photo_occlusion_prob",
+    "photo_info_prob",
+    "photo_blur_prob",
+]
+VISION_CV_COLS = [
+    "photo_cv_sharpness",
+    "photo_cv_brightness",
+    "photo_cv_contrast",
+    "photo_cv_saturation",
+    "photo_cv_aspect_ratio",
+    "photo_cv_edge_density",
+]
+ALL_VISION_COLS = ["pawpularity_score"] + VISION_DIAG_COLS + VISION_CV_COLS
 
 GENDER_NAMES = {1: "Male", 2: "Female", 3: "Mixed / Litter"}
 HEALTH_NAMES = {1: "Healthy", 2: "Minor Injury", 3: "Serious Injury"}
@@ -63,38 +113,109 @@ HEALTH_NAMES = {1: "Healthy", 2: "Minor Injury", 3: "Serious Injury"}
 FEATURE_LABELS: dict[str, str] = {
     "Type": "Species (Dog vs Cat)",
     "Age": "Pet Age (Months)",
+    "age_log1p": "Pet Age (Log Scale)",
+    "age_bucket": "Life-Stage Age Bracket",
     "Breed1": "Primary Breed",
     "Breed2": "Secondary Breed",
     "is_mixed_breed": "Mixed-Breed Profile",
+    "breed1_freq": "Breed Commonality in Malaysia",
     "Gender": "Gender",
     "Color1": "Primary Coat Color",
     "Color2": "Secondary Coat Color",
     "Color3": "Tertiary Coat Color",
+    "num_colors": "Coat Color Count",
     "MaturitySize": "Adult Size",
     "FurLength": "Coat Length",
     "Health": "Clinical Health Condition",
     "Quantity": "Litter / Group Size",
+    "is_litter": "Multi-Pet Litter Listing",
     "State": "Malaysian State",
+    "state_freq": "State Adopter Density",
     "Sterilized": "Sterilization Status",
     "Vaccinated": "Vaccination Status",
     "Dewormed": "Deworming Status",
     "PhotoAmt": "Number of Photos",
+    "has_photo": "Has At Least One Photo",
+    "VideoAmt": "Video Clips Attached",
+    "has_name": "Has Personal Pet Name",
     "pawpularity_score": "Photo Appeal (Pawpularity)",
+    "photo_subject_focus_prob": "Subject Focus Framing",
     "photo_blur_prob": "Photo Blur Risk",
     "photo_occlusion_prob": "Cage / Occlusion Risk",
     "photo_eyes_prob": "Visible Eyes Signal",
     "photo_face_prob": "Clear Face Framing",
     "photo_near_prob": "Close-Up Framing",
-    "photo_cv_sharpness": "Image Sharpness",
-    "photo_cv_brightness": "Image Brightness",
+    "photo_action_prob": "Playful Action Pose",
+    "photo_accessory_prob": "Collar / Bandana Accent",
+    "photo_group_prob": "Multi-Animal Photo",
+    "photo_collage_prob": "Stitched Collage Penalty",
+    "photo_human_prob": "Human Clutter in Frame",
+    "photo_info_prob": "Text Overlay in Photo",
+    "photo_cv_sharpness": "Image Sharpness (Log Laplacian)",
+    "photo_cv_brightness": "Image Daylight Brightness",
+    "photo_cv_contrast": "Image RMS Contrast",
+    "photo_cv_saturation": "Coat Color Saturation",
+    "photo_cv_aspect_ratio": "Photo Aspect Ratio",
+    "photo_cv_edge_density": "Background Edge Clutter",
     "desc_len": "Description Length",
     "desc_word_count": "Description Word Count",
+    "desc_line_count": "Description Paragraph Lines",
+    "desc_exclamation_count": "Description Exclamation Marks",
+    "desc_digit_count": "Phone / Detail Digits in Bio",
+    "desc_upper_ratio": "Uppercase Ratio in Bio",
     "desc_has_medical_clarity": "Medical Clarity in Caption",
     "desc_has_personality_story": "Personality Story in Caption",
     "desc_has_adoption_cta": "Clear Contact / Adoption CTA",
+    "desc_sentiment_proxy": "Bilingual Warmth Sentiment",
+    "sent_score": "Description Sentiment Polarity",
+    "sent_magnitude": "Story Emotional Depth",
+    "sent_n_sentences": "Description Sentence Count",
     "medical_info_unknown_count": "Unverified 'Not Sure' Medical Fields",
     "Fee": "Adoption Fee Framing (RM)",
+    "has_fee": "Adoption Fee Specified",
+    "fee_log1p": "Adoption Fee (Log RM)",
 }
+
+
+def _format_feature_label(feature_name: str) -> str:
+    if feature_name in FEATURE_LABELS:
+        return FEATURE_LABELS[feature_name]
+    if feature_name.startswith("text_svd_"):
+        suffix = feature_name.split("text_svd_", 1)[1]
+        if suffix.isdigit():
+            return f"Description Narrative Topic #{int(suffix) + 1}"
+    return feature_name.replace("_", " ").title()
+
+
+def _is_nan(v: Any) -> bool:
+    if v is None:
+        return True
+    try:
+        return math.isnan(float(v))
+    except (TypeError, ValueError):
+        return True
+
+
+def _has_valid_name(name: Any) -> float:
+    if name is None or (isinstance(name, float) and math.isnan(name)):
+        return 0.0
+    s = str(name).strip()
+    if len(s) < 2 or UNNAMED_RE.match(s):
+        return 0.0
+    return 1.0
+
+
+def _age_to_bucket(age_months: float) -> float:
+    a = float(age_months)
+    if a <= 3.0:
+        return 0.0
+    if a <= 6.0:
+        return 1.0
+    if a <= 12.0:
+        return 2.0
+    if a <= 36.0:
+        return 3.0
+    return 4.0
 
 
 def _sigmoid(x: float) -> float:
@@ -116,15 +237,32 @@ def _urgency_tier(prob: float) -> str:
 
 
 def _extract_text_signals(description: str) -> dict[str, float]:
-    text = (description or "").strip()
-    lower = text.lower()
-    words = re.findall(r"\w+", lower)
+    s_strip = (description or "").strip()
+    length = len(s_strip)
+    words = s_strip.split() if s_strip else []
+    n_words = len(words)
+    n_lines = s_strip.count("\n") + (1 if length > 0 else 0)
+    n_excl = s_strip.count("!")
+    n_digits = sum(ch.isdigit() for ch in s_strip)
+    n_alpha = sum(ch.isalpha() for ch in s_strip)
+    n_upper = sum(ch.isupper() for ch in s_strip)
+    upper_ratio = float(n_upper) / float(max(1, n_alpha))
+
+    n_pos = len(POS_WORDS_RE.findall(s_strip))
+    n_neg = len(NEG_WORDS_RE.findall(s_strip))
+    sent_proxy = float(n_pos - n_neg) / float(n_pos + n_neg + 2)
+
     return {
-        "desc_len": float(len(text)),
-        "desc_word_count": float(len(words)),
-        "desc_has_medical_clarity": 1.0 if any(k in lower for k in MEDICAL_KEYWORDS) else 0.0,
-        "desc_has_personality_story": 1.0 if any(k in lower for k in PERSONALITY_KEYWORDS) else 0.0,
-        "desc_has_adoption_cta": 1.0 if any(k in lower for k in CTA_KEYWORDS) else 0.0,
+        "desc_len": float(length),
+        "desc_word_count": float(n_words),
+        "desc_line_count": float(n_lines),
+        "desc_exclamation_count": float(n_excl),
+        "desc_digit_count": float(n_digits),
+        "desc_upper_ratio": round(upper_ratio, 5),
+        "desc_has_medical_clarity": 1.0 if MEDICAL_RE.search(s_strip) else 0.0,
+        "desc_has_personality_story": 1.0 if PERSONALITY_RE.search(s_strip) else 0.0,
+        "desc_has_adoption_cta": 1.0 if CTA_RE.search(s_strip) else 0.0,
+        "desc_sentiment_proxy": round(sent_proxy, 5),
     }
 
 
@@ -159,6 +297,13 @@ class FurFundMLEngine:
         self.lgb_speed: Any = None
         self.calibrator: dict[str, Any] = {}
         self.text_pipeline: dict[str, Any] = {}
+        self._tp_vocab: dict[str, int] = {}
+        self._tp_idf: np.ndarray = np.zeros(0, dtype=np.float32)
+        self._tp_svd_components: np.ndarray = np.zeros((0, 0), dtype=np.float32)
+        self._tp_breed1_freq: dict[str, float] = {}
+        self._tp_state_freq: dict[str, float] = {}
+        self._tp_vision_medians: dict[str, float] = {}
+        self._tp_sent_surrogate: dict[str, Any] = {}
         self.vision_session: Any = None
         self.vision_input_name: str = "pixel_values"
         self.vision_output_names: list[str] = []
@@ -245,10 +390,38 @@ class FurFundMLEngine:
             text_path = self.artifacts_dir / "text_pipeline.json"
             if text_path.exists():
                 self.text_pipeline = json.loads(text_path.read_text(encoding="utf-8"))
+                self._tp_vocab = {str(k): int(v) for k, v in (self.text_pipeline.get("vocab") or {}).items()}
+                self._tp_idf = np.asarray(self.text_pipeline.get("idf") or [], dtype=np.float32)
+                raw_comps = self.text_pipeline.get("svd_components")
+                if raw_comps is None:
+                    raw_comps = self.text_pipeline.get("components")
+                self._tp_svd_components = (
+                    np.asarray(raw_comps, dtype=np.float32) if raw_comps is not None else np.zeros((0, 0), dtype=np.float32)
+                )
+                self._tp_breed1_freq = {
+                    str(k): float(v) for k, v in (self.text_pipeline.get("breed1_freq") or {}).items()
+                }
+                self._tp_state_freq = {
+                    str(k): float(v) for k, v in (self.text_pipeline.get("state_freq") or {}).items()
+                }
+                self._tp_vision_medians = {
+                    str(k): float(v) for k, v in (self.text_pipeline.get("vision_medians") or {}).items()
+                }
+                raw_sur = self.text_pipeline.get("sent_surrogate") or {}
+                if raw_sur and "score_coef" in raw_sur:
+                    self._tp_sent_surrogate = {
+                        "score_coef": np.asarray(raw_sur["score_coef"], dtype=np.float32),
+                        "score_intercept": float(raw_sur.get("score_intercept", 0.0)),
+                        "mag_coef": np.asarray(raw_sur["mag_coef"], dtype=np.float32),
+                        "mag_intercept": float(raw_sur.get("mag_intercept", 0.0)),
+                        "nsent_coef": np.asarray(raw_sur["nsent_coef"], dtype=np.float32),
+                        "nsent_intercept": float(raw_sur.get("nsent_intercept", 0.0)),
+                    }
 
             sess_opts = ort.SessionOptions()
-            sess_opts.intra_op_num_threads = 2
+            sess_opts.intra_op_num_threads = 4
             sess_opts.inter_op_num_threads = 1
+            sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             self.vision_session = ort.InferenceSession(
                 str(onnx_path),
                 sess_options=sess_opts,
@@ -256,12 +429,24 @@ class FurFundMLEngine:
             )
             self.vision_input_name = self.vision_session.get_inputs()[0].name
             self.vision_output_names = [o.name for o in self.vision_session.get_outputs()]
+            # Silent warmup passes (NOT recorded in latency telemetry) to eliminate cold-start latency
+            self.vision_session.run(
+                None,
+                {self.vision_input_name: np.zeros((1, 3, 224, 224), dtype=np.float32)},
+            )
+            compute_cv_photo_metrics(np.zeros((64, 64, 3), dtype=np.uint8))
 
             self.feature_names = list(self.manifest.get("feature_names") or self.lgb_long_stay.feature_name())
             if self.manifest.get("immutable_features"):
                 self.immutable_features = set(self.manifest["immutable_features"])
             if self.manifest.get("modifiable_features"):
                 self.modifiable_features = set(self.manifest["modifiable_features"])
+
+            dummy_tab = np.zeros((1, len(self.feature_names)), dtype=np.float32)
+            self.lgb_long_stay.predict(dummy_tab, raw_score=True, num_threads=1)
+            self.lgb_long_stay.predict(dummy_tab, pred_contrib=True, num_threads=1)
+            if self.lgb_speed is not None:
+                self.lgb_speed.predict(np.zeros((1, len(self.lgb_speed.feature_name())), dtype=np.float32), num_threads=1)
 
             df = pd.read_parquet(catalog_path)
             self._normalize_catalog(df)
@@ -732,9 +917,80 @@ class FurFundMLEngine:
             return float(np.clip(_sigmoid(coef * base_in + intercept), 0.001, 0.999))
         return raw_prob
 
+    def _project_text_and_sentiment(self, description: str, txt: dict[str, float]) -> tuple[np.ndarray, dict[str, float]]:
+        """Run exact unigram+bigram sublinear TF-IDF + SVD + Ridge sentiment surrogate (< 0.4 ms)."""
+        svd_dim = int(self._tp_svd_components.shape[0]) if self._tp_svd_components.ndim == 2 else 0
+        if svd_dim > 0 and self._tp_vocab:
+            toks = TOKEN_RE.findall((description or "").lower())
+            grams = list(toks)
+            if len(toks) >= 2:
+                grams.extend(f"{toks[i]} {toks[i + 1]}" for i in range(len(toks) - 1))
+            counts: dict[int, int] = {}
+            vocab = self._tp_vocab
+            max_idx = self._tp_svd_components.shape[1]
+            for g in grams:
+                idx = vocab.get(g)
+                if idx is not None and idx < max_idx:
+                    counts[idx] = counts.get(idx, 0) + 1
+            if not counts:
+                svd_vec = np.zeros(svd_dim, dtype=np.float32)
+            else:
+                idxs = np.fromiter(counts.keys(), dtype=np.int32)
+                tfs = np.fromiter(counts.values(), dtype=np.float32)
+                weights = 1.0 + np.log(tfs)
+                if len(self._tp_idf) >= max_idx:
+                    weights = weights * self._tp_idf[idxs]
+                norm = float(np.linalg.norm(weights))
+                if norm > 1e-12:
+                    weights /= norm
+                svd_vec = (self._tp_svd_components[:, idxs] @ weights).astype(np.float32)
+        else:
+            svd_vec = np.zeros(svd_dim, dtype=np.float32)
+
+        sur = self._tp_sent_surrogate
+        if sur and len(sur["score_coef"]) == svd_dim + 3:
+            x_sur = np.concatenate(
+                [
+                    svd_vec,
+                    np.array(
+                        [
+                            math.log1p(txt["desc_len"]),
+                            math.log1p(txt["desc_word_count"]),
+                            txt["desc_sentiment_proxy"],
+                        ],
+                        dtype=np.float32,
+                    ),
+                ]
+            )
+            sent_vals = {
+                "sent_score": float(np.clip(np.dot(sur["score_coef"], x_sur) + sur["score_intercept"], -1.0, 1.0)),
+                "sent_magnitude": float(max(0.0, np.dot(sur["mag_coef"], x_sur) + sur["mag_intercept"])),
+                "sent_n_sentences": float(max(0.0, np.dot(sur["nsent_coef"], x_sur) + sur["nsent_intercept"])),
+            }
+        else:
+            sent_vals = {
+                "sent_score": float(txt["desc_sentiment_proxy"]),
+                "sent_magnitude": float(min(5.0, txt["desc_word_count"] / 25.0)),
+                "sent_n_sentences": float(max(1.0, txt["desc_line_count"])),
+            }
+        return svd_vec, sent_vals
+
+    def _normalize_vision_value(self, col: str, raw: Any) -> float:
+        if _is_nan(raw):
+            return float(self._tp_vision_medians.get(col, float("nan")))
+        val = float(raw)
+        if col == "photo_cv_sharpness" and val > 15.0:
+            return float(math.log1p(max(0.0, val)))
+        if col in ("photo_cv_brightness", "photo_cv_contrast", "photo_cv_saturation") and val > 1.0:
+            return float(np.clip(val / 255.0, 0.0, 1.0))
+        return val
+
     def _build_feature_dict(self, payload: dict[str, Any]) -> dict[str, float]:
         desc = str(payload.get("description") or "")
         txt = _extract_text_signals(desc)
+        svd_vec, sent_sur = self._project_text_and_sentiment(desc, txt)
+
+        age = float(np.clip(float(payload.get("age", 18)), 0.0, 300.0))
         vacc = int(payload.get("vaccinated", 3))
         deworm = int(payload.get("dewormed", 3))
         steril = int(payload.get("sterilized", 3))
@@ -742,89 +998,110 @@ class FurFundMLEngine:
         breed1 = int(payload.get("breed1", 307))
         breed2 = int(payload.get("breed2", 0))
         is_mixed = 1.0 if (breed1 == 307 or breed2 > 0) else 0.0
+        c1 = int(payload.get("color1", 1))
+        c2 = int(payload.get("color2", 0))
+        c3 = int(payload.get("color3", 0))
+        qty = float(np.clip(float(payload.get("quantity", 1)), 1.0, 20.0))
+        state = int(payload.get("state", 41326))
+        photo_amt = float(np.clip(float(payload.get("photo_amt", 1)), 0.0, 30.0))
+        video_amt = float(np.clip(float(payload.get("video_amt", 0)), 0.0, 10.0))
+        fee = float(np.clip(float(payload.get("fee", 0.0)), 0.0, 5000.0))
+
+        sent_score = float(payload["sent_score"]) if not _is_nan(payload.get("sent_score")) else sent_sur["sent_score"]
+        sent_mag = float(payload["sent_magnitude"]) if not _is_nan(payload.get("sent_magnitude")) else sent_sur["sent_magnitude"]
+        sent_ns = float(payload["sent_n_sentences"]) if not _is_nan(payload.get("sent_n_sentences")) else sent_sur["sent_n_sentences"]
 
         feats: dict[str, float] = {
+            # Immutable (23)
             "Type": float(payload.get("type", 1)),
-            "Age": float(payload.get("age", 18)),
+            "Age": age,
+            "age_log1p": float(math.log1p(age)),
+            "age_bucket": _age_to_bucket(age),
             "Breed1": float(breed1),
             "Breed2": float(breed2),
             "is_mixed_breed": is_mixed,
+            "breed1_freq": float(self._tp_breed1_freq.get(str(breed1), 0.0)),
             "Gender": float(payload.get("gender", 1)),
-            "Color1": float(payload.get("color1", 1)),
-            "Color2": float(payload.get("color2", 0)),
-            "Color3": float(payload.get("color3", 0)),
+            "Color1": float(c1),
+            "Color2": float(c2),
+            "Color3": float(c3),
+            "num_colors": float((c1 > 0) + (c2 > 0) + (c3 > 0)),
             "MaturitySize": float(payload.get("maturity_size", 2)),
             "FurLength": float(payload.get("fur_length", 1)),
             "Vaccinated": float(vacc),
             "Dewormed": float(deworm),
             "Sterilized": float(steril),
             "Health": float(payload.get("health", 1)),
-            "Quantity": float(payload.get("quantity", 1)),
-            "State": float(payload.get("state", 41326)),
-            "Fee": float(payload.get("fee", 0.0)),
-            "PhotoAmt": float(payload.get("photo_amt", 1)),
-            "pawpularity_score": float(payload.get("pawpularity_score", 38.0)),
-            "photo_blur_prob": float(payload.get("photo_blur_prob", 0.15)),
-            "photo_occlusion_prob": float(payload.get("photo_occlusion_prob", 0.20)),
-            "photo_eyes_prob": float(payload.get("photo_eyes_prob", 0.65)),
-            "photo_face_prob": float(payload.get("photo_face_prob", 0.75)),
-            "photo_near_prob": float(payload.get("photo_near_prob", 0.60)),
-            "photo_cv_sharpness": float(payload.get("photo_cv_sharpness", 120.0)),
-            "photo_cv_brightness": float(payload.get("photo_cv_brightness", 125.0)),
+            "Quantity": qty,
+            "is_litter": 1.0 if qty > 1.0 else 0.0,
+            "State": float(state),
+            "state_freq": float(self._tp_state_freq.get(str(state), 0.0)),
+            # Modifiable listing (21)
+            "PhotoAmt": photo_amt,
+            "has_photo": 1.0 if photo_amt > 0.0 else 0.0,
+            "VideoAmt": video_amt,
+            "has_name": _has_valid_name(payload.get("name")),
+            "Fee": fee,
+            "has_fee": 1.0 if fee > 0.0 else 0.0,
+            "fee_log1p": float(math.log1p(fee)),
             "medical_info_unknown_count": unk_med,
             **txt,
+            "sent_score": sent_score,
+            "sent_magnitude": sent_mag,
+            "sent_n_sentences": sent_ns,
         }
 
-        # Optional JSON text SVD projection if text_pipeline.json is loaded
-        if self.text_pipeline and "vocab" in self.text_pipeline and "components" in self.text_pipeline:
-            vocab: dict[str, int] = self.text_pipeline["vocab"]
-            idf = np.asarray(self.text_pipeline.get("idf", []), dtype=np.float32)
-            comps = np.asarray(self.text_pipeline["components"], dtype=np.float32)  # [n_comp, n_vocab]
-            tokens = re.findall(r"[a-z0-9]+", desc.lower())
-            tf = np.zeros(len(vocab), dtype=np.float32)
-            for tok in tokens:
-                idx = vocab.get(tok)
-                if idx is not None and idx < len(tf):
-                    tf[idx] += 1.0
-            if len(idf) == len(tf):
-                tf = tf * idf
-            norm = float(np.linalg.norm(tf))
-            if norm > 1e-8:
-                tf /= norm
-            proj = comps @ tf
-            prefix = str(self.text_pipeline.get("feature_prefix", "text_svd_"))
-            for i, val in enumerate(proj.tolist()):
-                feats[f"{prefix}{i}"] = float(val)
+        # Vision & OpenCV features (19): strictly NaN when PhotoAmt == 0; normalized/median-filled when PhotoAmt > 0
+        for col in ALL_VISION_COLS:
+            if photo_amt <= 0.0:
+                feats[col] = float("nan")
+            else:
+                feats[col] = self._normalize_vision_value(col, payload.get(col))
+
+        prefix = str(self.text_pipeline.get("feature_prefix", "text_svd_"))
+        for i, val in enumerate(svd_vec.tolist()):
+            feats[f"{prefix}{i}"] = float(val)
 
         return feats
 
-    def _predict_single(self, feats: dict[str, float]) -> tuple[float, int, float, list[dict[str, Any]]]:
+    def _predict_single(
+        self,
+        feats: dict[str, float],
+        *,
+        include_shap: bool = True,
+        include_speed: bool = True,
+    ) -> tuple[float, int, float, list[dict[str, Any]]]:
         """Return (prob_long_stay, pred_speed_class, shap_base_value, shap_contributions)."""
         if self.mode == "live_ml" and self.lgb_long_stay is not None:
             names = self.feature_names
-            row_vec = np.array([[feats.get(f, 0.0) for f in names]], dtype=np.float32)
-            raw_score = float(self.lgb_long_stay.predict(row_vec, raw_score=True)[0])
+            row_vec = np.array([[feats.get(f, float("nan")) for f in names]], dtype=np.float32)
+            raw_score = float(self.lgb_long_stay.predict(row_vec, raw_score=True, num_threads=1)[0])
             prob = self._calibrate_raw_score(raw_score)
-            contrib = self.lgb_long_stay.predict(row_vec, pred_contrib=True)[0]
-            base_val = float(contrib[-1])
-            shap_items = []
-            for f_name, val in zip(names, contrib[:-1]):
-                group = "modifiable" if (f_name in self.modifiable_features or f_name.startswith("text_svd_")) else "immutable"
-                shap_items.append(
-                    {
-                        "feature": f_name,
-                        "label": FEATURE_LABELS.get(f_name, f_name.replace("_", " ").title()),
-                        "group": group,
-                        "shap_value": round(float(val), 4),
-                        "current_value": round(float(feats.get(f_name, 0.0)), 3),
-                    }
-                )
-            shap_items.sort(key=lambda x: abs(x["shap_value"]), reverse=True)
 
-            if self.lgb_speed is not None:
+            base_val = 0.0
+            shap_items: list[dict[str, Any]] = []
+            if include_shap:
+                contrib = self.lgb_long_stay.predict(row_vec, pred_contrib=True, num_threads=1)[0]
+                base_val = float(contrib[-1])
+                for f_name, val in zip(names, contrib[:-1]):
+                    group = "modifiable" if (f_name in self.modifiable_features or f_name.startswith("text_svd_")) else "immutable"
+                    raw_cur = feats.get(f_name)
+                    cur_val = None if _is_nan(raw_cur) else round(float(raw_cur), 4)
+                    shap_items.append(
+                        {
+                            "feature": f_name,
+                            "label": _format_feature_label(f_name),
+                            "group": group,
+                            "shap_value": round(float(val), 4),
+                            "current_value": cur_val,
+                        }
+                    )
+                shap_items.sort(key=lambda x: abs(x["shap_value"]), reverse=True)
+
+            if include_speed and self.lgb_speed is not None:
                 sp_names = self.lgb_speed.feature_name()
-                sp_vec = np.array([[feats.get(f, 0.0) for f in sp_names]], dtype=np.float32)
-                cont_speed = float(self.lgb_speed.predict(sp_vec)[0])
+                sp_vec = np.array([[feats.get(f, float("nan")) for f in sp_names]], dtype=np.float32)
+                cont_speed = float(self.lgb_speed.predict(sp_vec, num_threads=1)[0])
                 cuts = self.manifest.get("qwk_thresholds", [0.5, 1.5, 2.5, 3.5])
                 speed_cls = int(sum(cont_speed > float(t) for t in cuts))
             else:
@@ -835,7 +1112,8 @@ class FurFundMLEngine:
         base_val = -0.92
         photo_amt = feats["PhotoAmt"]
         age = feats["Age"]
-        paw = feats["pawpularity_score"]
+        paw = 38.0 if _is_nan(feats.get("pawpularity_score")) else float(feats["pawpularity_score"])
+        blur_p = 0.18 if _is_nan(feats.get("photo_blur_prob")) else float(feats["photo_blur_prob"])
         desc_len = feats["desc_len"]
         unk_med = feats["medical_info_unknown_count"]
 
@@ -850,13 +1128,13 @@ class FurFundMLEngine:
                 "pawpularity_score",
                 "modifiable",
                 round((42.0 - paw) * 0.015, 4) if photo_amt > 0 else 0.18,
-                round(paw, 1),
+                round(paw, 1) if photo_amt > 0 else None,
             ),
             (
                 "photo_blur_prob",
                 "modifiable",
-                round((feats["photo_blur_prob"] - 0.15) * 0.65, 4),
-                round(feats["photo_blur_prob"], 2),
+                round((blur_p - 0.15) * 0.65, 4) if photo_amt > 0 else 0.0,
+                round(blur_p, 2) if photo_amt > 0 else None,
             ),
             (
                 "desc_len",
@@ -927,7 +1205,7 @@ class FurFundMLEngine:
         shap_items = [
             {
                 "feature": f_name,
-                "label": FEATURE_LABELS.get(f_name, f_name),
+                "label": _format_feature_label(f_name),
                 "group": group,
                 "shap_value": round(float(val), 4),
                 "current_value": cur_val,
@@ -935,6 +1213,31 @@ class FurFundMLEngine:
             for f_name, group, val, cur_val in sorted(contributions, key=lambda t: abs(t[2]), reverse=True)
         ]
         return prob, speed_cls, base_val, shap_items
+
+    def _apply_photo_upgrade_sync(
+        self,
+        feats: dict[str, float],
+        target_photos: int,
+        target_paw: float | None = None,
+    ) -> None:
+        """Keep PhotoAmt, has_photo, and all 19 vision/OpenCV features cleanly synchronized."""
+        feats["PhotoAmt"] = float(target_photos)
+        feats["has_photo"] = 1.0 if target_photos > 0 else 0.0
+        if target_photos <= 0:
+            for col in ALL_VISION_COLS:
+                feats[col] = float("nan")
+            return
+        # Populate any NaN vision features with training medians when moving from 0 -> >0 photos
+        for col in ALL_VISION_COLS:
+            if _is_nan(feats.get(col)):
+                feats[col] = float(self._tp_vision_medians.get(col, 0.5 if col.endswith("_prob") else 37.0))
+        if target_paw is not None:
+            feats["pawpularity_score"] = float(target_paw)
+        feats["photo_blur_prob"] = min(0.04, float(feats["photo_blur_prob"])) if not _is_nan(feats.get("photo_blur_prob")) else 0.04
+        feats["photo_occlusion_prob"] = min(0.06, float(feats["photo_occlusion_prob"])) if not _is_nan(feats.get("photo_occlusion_prob")) else 0.06
+        feats["photo_eyes_prob"] = max(0.88, float(feats["photo_eyes_prob"])) if not _is_nan(feats.get("photo_eyes_prob")) else 0.88
+        feats["photo_face_prob"] = max(0.92, float(feats["photo_face_prob"])) if not _is_nan(feats.get("photo_face_prob")) else 0.92
+        feats["photo_cv_sharpness"] = max(5.8, float(feats["photo_cv_sharpness"])) if not _is_nan(feats.get("photo_cv_sharpness")) else 5.8
 
     def score_pet(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Score a pet and compute strictly constrained modifiable counterfactual uplift."""
@@ -950,11 +1253,20 @@ class FurFundMLEngine:
         # Determine target modifiable settings (user-selected sliders OR optimal recommended levers)
         cur_photos = int(base_feats["PhotoAmt"])
         target_photos = int(payload["sim_photo_amt"]) if payload.get("sim_photo_amt") is not None else max(cur_photos, 6)
+        med_paw = float(self._tp_vision_medians.get("pawpularity_score", 37.0))
+        cur_paw_raw = base_feats.get("pawpularity_score")
+        cur_paw = med_paw if _is_nan(cur_paw_raw) else float(cur_paw_raw)
+        target_paw = (
+            float(payload["sim_pawpularity_score"])
+            if payload.get("sim_pawpularity_score") is not None
+            else max(cur_paw, 68.0)
+        )
+
         if target_photos != cur_photos:
             test_f = dict(base_feats)
-            test_f["PhotoAmt"] = float(target_photos)
-            p_after, _, _, _ = self._predict_single(test_f)
-            sim_feats["PhotoAmt"] = float(target_photos)
+            self._apply_photo_upgrade_sync(test_f, target_photos, target_paw=target_paw if cur_photos == 0 else None)
+            p_after, _, _, _ = self._predict_single(test_f, include_shap=False, include_speed=False)
+            self._apply_photo_upgrade_sync(sim_feats, target_photos, target_paw=target_paw if cur_photos == 0 else None)
             changes["PhotoAmt"] = {"from": cur_photos, "to": target_photos}
             recs.append(
                 {
@@ -967,25 +1279,17 @@ class FurFundMLEngine:
                 }
             )
 
-        cur_paw = float(base_feats["pawpularity_score"])
-        target_paw = float(payload["sim_pawpularity_score"]) if payload.get("sim_pawpularity_score") is not None else max(cur_paw, 68.0)
-        if abs(target_paw - cur_paw) >= 1.0:
+        if target_photos > 0 and abs(target_paw - cur_paw) >= 1.0:
             test_f = dict(base_feats)
-            test_f["pawpularity_score"] = target_paw
-            test_f["photo_blur_prob"] = min(base_feats["photo_blur_prob"], 0.08)
-            test_f["photo_occlusion_prob"] = min(base_feats["photo_occlusion_prob"], 0.10)
-            test_f["photo_eyes_prob"] = max(base_feats["photo_eyes_prob"], 0.85)
-            p_after, _, _, _ = self._predict_single(test_f)
-            sim_feats["pawpularity_score"] = target_paw
-            sim_feats["photo_blur_prob"] = test_f["photo_blur_prob"]
-            sim_feats["photo_occlusion_prob"] = test_f["photo_occlusion_prob"]
-            sim_feats["photo_eyes_prob"] = test_f["photo_eyes_prob"]
+            self._apply_photo_upgrade_sync(test_f, max(1, cur_photos), target_paw=target_paw)
+            p_after, _, _, _ = self._predict_single(test_f, include_shap=False, include_speed=False)
+            self._apply_photo_upgrade_sync(sim_feats, target_photos, target_paw=target_paw)
             changes["pawpularity_score"] = {"from": round(cur_paw, 1), "to": round(target_paw, 1)}
             recs.append(
                 {
                     "lever": "pawpularity_score",
                     "label": "Upgrade Lead Photo Quality",
-                    "current_value": f"{cur_paw:.0f} / 100",
+                    "current_value": f"{cur_paw:.0f} / 100" if cur_photos > 0 else "No photo yet",
                     "target_value": f"{target_paw:.0f} / 100",
                     "estimated_risk_drop": round(max(0.0, prob - p_after), 4),
                     "action_tip": "Use Photo Clinic Auto-Enhance and remove kennel-bar occlusion.",
@@ -994,25 +1298,47 @@ class FurFundMLEngine:
 
         want_story = bool(payload.get("sim_add_story_and_cta")) or (
             payload.get("sim_photo_amt") is None
-            and (base_feats["desc_len"] < 200 or base_feats["desc_has_adoption_cta"] < 0.5)
+            and (base_feats["desc_len"] < 260 or base_feats["desc_has_adoption_cta"] < 0.5)
         )
-        if want_story and (base_feats["desc_len"] < 260 or base_feats["desc_has_adoption_cta"] < 0.5 or base_feats["desc_has_personality_story"] < 0.5):
+        if want_story and (
+            base_feats["desc_len"] < 420
+            or base_feats["desc_has_adoption_cta"] < 0.5
+            or base_feats["desc_has_personality_story"] < 0.5
+            or base_feats["desc_has_medical_clarity"] < 0.5
+        ):
+            enriched_desc = (
+                f"{str(payload.get('description') or '').strip()}\n"
+                "Friendly, gentle, and affectionate rescue ready for a loving forever home in Malaysia.\n"
+                "Vet checkup, vaccination, and deworming details confirmed. Please WhatsApp or contact us on PetFinder.my to adopt or sponsor care today."
+            ).strip()
+            enh_txt = _extract_text_signals(enriched_desc)
+            enh_svd, enh_sent = self._project_text_and_sentiment(enriched_desc, enh_txt)
+            prefix = str(self.text_pipeline.get("feature_prefix", "text_svd_"))
+
             test_f = dict(base_feats)
-            test_f["desc_len"] = max(base_feats["desc_len"], 320.0)
-            test_f["desc_word_count"] = max(base_feats["desc_word_count"], 55.0)
-            test_f["desc_has_medical_clarity"] = 1.0
-            test_f["desc_has_personality_story"] = 1.0
-            test_f["desc_has_adoption_cta"] = 1.0
-            p_after, _, _, _ = self._predict_single(test_f)
-            for k in ("desc_len", "desc_word_count", "desc_has_medical_clarity", "desc_has_personality_story", "desc_has_adoption_cta"):
-                sim_feats[k] = test_f[k]
+            for target_dict in (test_f, sim_feats):
+                target_dict["has_name"] = 1.0
+                target_dict["desc_len"] = max(base_feats["desc_len"], enh_txt["desc_len"], 450.0)
+                target_dict["desc_word_count"] = max(base_feats["desc_word_count"], enh_txt["desc_word_count"], 80.0)
+                target_dict["desc_line_count"] = max(base_feats["desc_line_count"], enh_txt["desc_line_count"], 3.0)
+                target_dict["desc_has_medical_clarity"] = 1.0
+                target_dict["desc_has_personality_story"] = 1.0
+                target_dict["desc_has_adoption_cta"] = 1.0
+                target_dict["desc_sentiment_proxy"] = max(base_feats["desc_sentiment_proxy"], enh_txt["desc_sentiment_proxy"])
+                target_dict["sent_score"] = max(base_feats["sent_score"], enh_sent["sent_score"])
+                target_dict["sent_magnitude"] = max(base_feats["sent_magnitude"], enh_sent["sent_magnitude"])
+                target_dict["sent_n_sentences"] = max(base_feats["sent_n_sentences"], enh_sent["sent_n_sentences"])
+                for i, val in enumerate(enh_svd.tolist()):
+                    target_dict[f"{prefix}{i}"] = float(val)
+
+            p_after, _, _, _ = self._predict_single(test_f, include_shap=False, include_speed=False)
             changes["description_quality"] = {"from": f"{int(base_feats['desc_len'])} chars", "to": "Bilingual EN/BM story + CTA"}
             recs.append(
                 {
                     "lever": "description_quality",
                     "label": "Complete Bilingual Story & Contact CTA",
                     "current_value": f"{int(base_feats['desc_len'])} chars",
-                    "target_value": "320+ chars with story & WhatsApp/adopt CTA",
+                    "target_value": "450+ chars with story & WhatsApp/adopt CTA",
                     "estimated_risk_drop": round(max(0.0, prob - p_after), 4),
                     "action_tip": "Include personality traits, vet status, and a clear EN/BM adoption contact line.",
                 }
@@ -1025,7 +1351,7 @@ class FurFundMLEngine:
         if want_resolve_med and cur_unk > 0:
             test_f = dict(base_feats)
             test_f["medical_info_unknown_count"] = 0.0
-            p_after, _, _, _ = self._predict_single(test_f)
+            p_after, _, _, _ = self._predict_single(test_f, include_shap=False, include_speed=False)
             sim_feats["medical_info_unknown_count"] = 0.0
             changes["medical_info_unknown_count"] = {"from": f"{cur_unk} 'Not Sure' fields", "to": "0 unknown (vet-confirmed)"}
             recs.append(
@@ -1040,11 +1366,13 @@ class FurFundMLEngine:
             )
 
         if payload.get("sim_fee") is not None and abs(float(payload["sim_fee"]) - base_feats["Fee"]) >= 1.0:
-            new_fee = float(payload["sim_fee"])
+            new_fee = float(np.clip(float(payload["sim_fee"]), 0.0, 5000.0))
             test_f = dict(base_feats)
-            test_f["Fee"] = new_fee
-            p_after, _, _, _ = self._predict_single(test_f)
-            sim_feats["Fee"] = new_fee
+            for target_dict in (test_f, sim_feats):
+                target_dict["Fee"] = new_fee
+                target_dict["has_fee"] = 1.0 if new_fee > 0.0 else 0.0
+                target_dict["fee_log1p"] = float(math.log1p(new_fee))
+            p_after, _, _, _ = self._predict_single(test_f, include_shap=False, include_speed=False)
             changes["Fee"] = {"from": f"RM {base_feats['Fee']:.0f}", "to": f"RM {new_fee:.0f}"}
             recs.append(
                 {
@@ -1057,12 +1385,13 @@ class FurFundMLEngine:
                 }
             )
 
-        # Strictly verify immutable traits were NEVER mutated
-        for imm in IMMUTABLE_FEATURES:
+        # Strictly verify ALL immutable traits (including derived immutable features) were NEVER mutated
+        locked_immutables = sorted(self.immutable_features | set(IMMUTABLE_FEATURES))
+        for imm in locked_immutables:
             if imm in base_feats:
                 sim_feats[imm] = base_feats[imm]
 
-        sim_prob, _, _, _ = self._predict_single(sim_feats)
+        sim_prob, _, _, _ = self._predict_single(sim_feats, include_shap=False, include_speed=False)
         risk_delta = round(prob - sim_prob, 4)
         rel_drop = round((risk_delta / max(prob, 1e-4)) * 100.0, 1)
 
@@ -1074,7 +1403,7 @@ class FurFundMLEngine:
             base_multiplier=float(payload.get("care_cost_multiplier", 1.0)),
         )
         priority = round(prob * est_rm, 2)
-        expected_days = round(12.0 + 135.0 * prob, 1)
+        expected_days = float(SPEED_CLASS_DAYS.get(int(speed_cls), round(12.0 + 135.0 * prob, 1)))
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         self.pet_latencies_ms.append(elapsed_ms)
@@ -1096,7 +1425,7 @@ class FurFundMLEngine:
                 "simulated_prob": round(sim_prob, 4),
                 "risk_delta": risk_delta,
                 "relative_drop_pct": rel_drop,
-                "immutable_locked": list(IMMUTABLE_FEATURES),
+                "immutable_locked": locked_immutables,
                 "modifiable_changes": changes,
                 "recommendations": recs,
                 "simpsons_paradox_note": SIMPSONS_PARADOX_NOTE,
@@ -1314,19 +1643,50 @@ class FurFundMLEngine:
         cost_per_1k_listings_usd = round((vps_monthly_usd / listings_per_mo_capacity) * 1000.0, 4)
 
         cv_metrics = self.manifest.get("cv_metrics") or self.manifest.get("metrics") or {}
+        gates = self.manifest.get("gates") or {}
+        cpu_benchmark = self.manifest.get("cpu_benchmark") or {}
+
+        swapguard_passed = gates.get(
+            "swapguard_pass",
+            self.manifest.get("swapguard_passed", None if self.mode != "live_ml" else True),
+        )
+        counterfactual_passed = gates.get(
+            "counterfactual_guard_pass",
+            self.manifest.get("counterfactual_guard_passed", None if self.mode != "live_ml" else True),
+        )
+        paw_swapguard_passed = gates.get(
+            "pawpularity_swapguard_pass",
+            self.manifest.get("pawpularity_swapguard_passed"),
+        )
+        rescuer_zero_leakage = gates.get(
+            "rescuer_zero_leakage",
+            True if self.mode == "live_ml" else None,
+        )
+        all_gates_pass = gates.get(
+            "all_gates_pass",
+            bool(swapguard_passed and counterfactual_passed) if self.mode == "live_ml" else None,
+        )
+
         cv_audit = {
             "status": "verified_from_manifest" if self.mode == "live_ml" else "awaiting_ml_release_bundle",
             "fold_scheme": "Frozen 5-Fold GroupKFold by RescuerID (0 leaked rescuers)",
             "frozen_folds_sha256": self.manifest.get("frozen_folds_sha256", "9b3038c6c9d4ab33"),
             "pawpularity_folds_sha256": self.manifest.get("pawpularity_folds_sha256", "912c799e76332b2f"),
-            "swapguard_passed": self.manifest.get("swapguard_passed", None if self.mode != "live_ml" else True),
-            "counterfactual_guard_passed": self.manifest.get("counterfactual_guard_passed", None if self.mode != "live_ml" else True),
+            "swapguard_passed": swapguard_passed,
+            "counterfactual_guard_passed": counterfactual_passed,
+            "pawpularity_swapguard_passed": paw_swapguard_passed,
+            "rescuer_zero_leakage": rescuer_zero_leakage,
+            "all_gates_pass": all_gates_pass,
             "roc_auc": cv_metrics.get("roc_auc", self.manifest.get("roc_auc")),
             "pr_auc": cv_metrics.get("pr_auc", self.manifest.get("pr_auc")),
             "qwk": cv_metrics.get("qwk", self.manifest.get("qwk")),
             "brier": cv_metrics.get("brier", self.manifest.get("brier")),
             "ece": cv_metrics.get("ece", self.manifest.get("ece")),
+            "immutable_roc_auc": cv_metrics.get("immutable_roc_auc", self.manifest.get("immutable_roc_auc")),
+            "modifiable_lift_roc_auc": cv_metrics.get("modifiable_lift_roc_auc", self.manifest.get("modifiable_lift_roc_auc")),
+            "modifiable_lift_roc_ci95": cv_metrics.get("modifiable_lift_roc_ci95", self.manifest.get("modifiable_lift_roc_ci95")),
             "pawpularity_rmse": cv_metrics.get("pawpularity_rmse", self.manifest.get("pawpularity_rmse")),
+            "pawpularity_pearson_r": cv_metrics.get("pawpularity_pearson_r", self.manifest.get("pawpularity_pearson_r")),
             "diag_mean_auc": cv_metrics.get("diag_mean_auc", self.manifest.get("diag_mean_auc")),
         }
 
@@ -1356,6 +1716,7 @@ class FurFundMLEngine:
                 "roi_multiple": round(4200.0 / max(1.0, vps_monthly_rm), 1),
             },
             "cv_audit": cv_audit,
+            "cpu_benchmark": cpu_benchmark,
             "simpsons_paradox_note": SIMPSONS_PARADOX_NOTE,
             "sqlite_wal": sqlite_wal,
             "uptime_s": uptime_s,

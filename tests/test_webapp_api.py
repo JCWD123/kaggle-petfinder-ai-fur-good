@@ -408,6 +408,101 @@ class TestFurFundWebAppAPI(unittest.TestCase):
             self.assertTrue(econ["cv_audit"]["swapguard_passed"])
             self.assertAlmostEqual(econ["cv_audit"]["roc_auc"], 0.742, places=3)
 
+    def test_10_live_release_bundle_parity_and_performance(self) -> None:
+        """Integration audit against the production 11.83 MB release bundle when present on workstation."""
+        release_dir = Path(r"D:\kaggle-petfinder-ai-fur-good\artifacts\release")
+        manifest_path = release_dir / "manifest.json"
+        if not manifest_path.exists():
+            self.skipTest("Production release bundle not present at D:\\kaggle-petfinder-ai-fur-good\\artifacts\\release")
+
+        with tempfile.TemporaryDirectory() as td:
+            live_app = create_app(artifacts_dir=release_dir, db_path=Path(td) / "live_release.db")
+            lc = TestClient(live_app)
+
+            # 1) Health & bundle size
+            h = lc.get("/health").json()
+            self.assertEqual(h["mode"], "live_ml")
+            self.assertTrue(h["model_loaded"])
+            self.assertEqual(h["catalog_count"], 14993)
+            self.assertGreater(h["bundle_mb"], 0.0)
+            self.assertLess(h["bundle_mb"], 20.0)
+
+            # 2) Exact full-feature parity check vs manifest.json & LightGBM booster
+            engine = live_app.state.engine
+            expected_feats = engine.manifest["feature_names"]
+            self.assertGreaterEqual(len(expected_feats), 85)
+            self.assertEqual(expected_feats, engine.lgb_long_stay.feature_name())
+            sample_payload = {
+                "name": "Kopi",
+                "type": 1,
+                "age": 24,
+                "breed1": 307,
+                "health": 2,
+                "quantity": 1,
+                "vaccinated": 3,
+                "dewormed": 3,
+                "sterilized": 3,
+                "photo_amt": 0,
+                "fee": 0.0,
+                "description": "Needs help.",
+            }
+            feat_dict = engine._build_feature_dict(sample_payload)
+            missing = [f for f in expected_feats if f not in feat_dict]
+            self.assertEqual(missing, [], msg=f"Missing features vs manifest.json: {missing}")
+            # When PhotoAmt == 0, vision features must be NaN (native LightGBM missing handling)
+            self.assertTrue(np.isnan(feat_dict["pawpularity_score"]))
+            self.assertTrue(np.isnan(feat_dict["photo_cv_sharpness"]))
+
+            # Live /api/score/pet counterfactual uplift & latency (< 35 ms)
+            score_req = {
+                **sample_payload,
+                "sim_photo_amt": 6,
+                "sim_pawpularity_score": 72.0,
+                "sim_resolve_unknown_medical": True,
+                "sim_add_story_and_cta": True,
+            }
+            r_pet = lc.post("/api/score/pet", json=score_req)
+            self.assertEqual(r_pet.status_code, 200)
+            sp = r_pet.json()
+            self.assertEqual(sp["mode"], "live_ml")
+            self.assertLess(sp["latency_ms"], 35.0)
+            self.assertLess(sp["counterfactual"]["simulated_prob"], sp["counterfactual"]["baseline_prob"])
+            self.assertGreater(sp["counterfactual"]["risk_delta"], 0.05)
+
+            # Friendly human-readable SHAP labels (no raw text_svd_N keys)
+            for item in sp["shap_contributions"]:
+                self.assertFalse(item["label"].startswith("Text Svd "))
+
+            # 3) Warm /api/score/photo latency (< 80 ms) on a real PetFinder.my dataset image
+            pets_res = lc.get("/api/catalog/pets?limit=5").json()
+            sample_id = next((p["pet_id"] for p in pets_res["featured_examples"] if p["has_image"]), None)
+            self.assertIsNotNone(sample_id)
+            r_photo = lc.post("/api/score/photo", data={"sample_pet_id": sample_id, "auto_enhance": "false"})
+            self.assertEqual(r_photo.status_code, 200)
+            ph = r_photo.json()
+            self.assertEqual(ph["mode"], "live_ml")
+            self.assertLess(ph["latency_ms"], 80.0, msg=f"Warm ONNX photo latency too high: {ph['latency_ms']} ms")
+            self.assertEqual(len(ph["diagnostics"]), 12)
+            self.assertEqual(len(ph["shelter_twins"]), 3)
+
+            # 4) Economics & verified manifest gates/metrics
+            econ = lc.get("/api/metrics/economics").json()
+            self.assertEqual(econ["mode"], "live_ml")
+            audit = econ["cv_audit"]
+            self.assertTrue(audit["swapguard_passed"])
+            self.assertTrue(audit["counterfactual_guard_passed"])
+            self.assertTrue(audit["pawpularity_swapguard_passed"])
+            self.assertTrue(audit["rescuer_zero_leakage"])
+            self.assertTrue(audit["all_gates_pass"])
+            self.assertAlmostEqual(audit["roc_auc"], 0.77157, places=5)
+            self.assertAlmostEqual(audit["qwk"], 0.40694, places=5)
+            self.assertAlmostEqual(audit["pawpularity_rmse"], 18.53727, places=5)
+            self.assertAlmostEqual(audit["immutable_roc_auc"], 0.73352, places=5)
+            self.assertAlmostEqual(audit["modifiable_lift_roc_auc"], 0.03804, places=5)
+            self.assertEqual(len(audit["modifiable_lift_roc_ci95"]), 2)
+            self.assertAlmostEqual(audit["pawpularity_pearson_r"], 0.44059, places=5)
+            self.assertIn("p50_ms", econ["cpu_benchmark"])
+
 
 if __name__ == "__main__":
     unittest.main()

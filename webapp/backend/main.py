@@ -182,16 +182,26 @@ def create_app(
         funded_map = db.get_pet_funding_map()
         pet_card = engine._row_to_pet_card(row, funded_map=funded_map, care_multiplier=care_multiplier)
 
+        def _opt_float(val: Any) -> float | None:
+            if val is None:
+                return None
+            try:
+                f = float(val)
+                return None if f != f else f
+            except (TypeError, ValueError):
+                return None
+
         score_res = engine.score_pet(
             {
+                "name": pet_card["name"],
                 "type": pet_card["type"],
                 "age": pet_card["age"],
                 "breed1": pet_card["breed1"],
-                "breed2": int(row.get("Breed2", 0)),
+                "breed2": int(row.get("Breed2", 0) or 0),
                 "gender": pet_card["gender"],
                 "color1": pet_card["color1"],
-                "color2": int(row.get("Color2", 0)),
-                "color3": int(row.get("Color3", 0)),
+                "color2": int(row.get("Color2", 0) or 0),
+                "color3": int(row.get("Color3", 0) or 0),
                 "maturity_size": pet_card["maturity_size"],
                 "fur_length": pet_card["fur_length"],
                 "vaccinated": pet_card["vaccinated"],
@@ -202,15 +212,16 @@ def create_app(
                 "state": pet_card["state"],
                 "fee": pet_card["fee"],
                 "photo_amt": pet_card["photo_amt"],
+                "video_amt": int(row.get("VideoAmt", 0) or 0),
                 "description": pet_card["description"],
-                "pawpularity_score": pet_card["pawpularity_score"] if pet_card["pawpularity_score"] is not None else 35.0,
-                "photo_blur_prob": float(row.get("photo_blur_prob", 0.18)),
-                "photo_occlusion_prob": float(row.get("photo_occlusion_prob", 0.22)),
-                "photo_eyes_prob": float(row.get("photo_eyes_prob", 0.65)),
-                "photo_face_prob": float(row.get("photo_face_prob", 0.72)),
-                "photo_near_prob": float(row.get("photo_near_prob", 0.58)),
-                "photo_cv_sharpness": float(row.get("photo_cv_sharpness", 130.0)),
-                "photo_cv_brightness": float(row.get("photo_cv_brightness", 122.0)),
+                "pawpularity_score": pet_card["pawpularity_score"],
+                "photo_blur_prob": _opt_float(row.get("photo_blur_prob")),
+                "photo_occlusion_prob": _opt_float(row.get("photo_occlusion_prob")),
+                "photo_eyes_prob": _opt_float(row.get("photo_eyes_prob")),
+                "photo_face_prob": _opt_float(row.get("photo_face_prob")),
+                "photo_near_prob": _opt_float(row.get("photo_near_prob")),
+                "photo_cv_sharpness": _opt_float(row.get("photo_cv_sharpness")),
+                "photo_cv_brightness": _opt_float(row.get("photo_cv_brightness")),
                 "care_cost_multiplier": care_multiplier,
             }
         )
@@ -228,13 +239,13 @@ def create_app(
             )
 
         photo_diag = {
-            "blur": round(float(row.get("photo_blur_prob", 0.18)), 3),
-            "occlusion": round(float(row.get("photo_occlusion_prob", 0.22)), 3),
-            "eyes": round(float(row.get("photo_eyes_prob", 0.65)), 3),
-            "face": round(float(row.get("photo_face_prob", 0.72)), 3),
-            "near": round(float(row.get("photo_near_prob", 0.58)), 3),
-            "sharpness": round(float(row.get("photo_cv_sharpness", 130.0)), 1),
-            "brightness": round(float(row.get("photo_cv_brightness", 122.0)), 1),
+            "blur": round(_opt_float(row.get("photo_blur_prob")) or 0.18, 3),
+            "occlusion": round(_opt_float(row.get("photo_occlusion_prob")) or 0.22, 3),
+            "eyes": round(_opt_float(row.get("photo_eyes_prob")) or 0.65, 3),
+            "face": round(_opt_float(row.get("photo_face_prob")) or 0.72, 3),
+            "near": round(_opt_float(row.get("photo_near_prob")) or 0.58, 3),
+            "sharpness": round(_opt_float(row.get("photo_cv_sharpness")) or 5.5, 2),
+            "brightness": round(_opt_float(row.get("photo_cv_brightness")) or 0.47, 3),
         }
 
         return PetDetailResponse(
