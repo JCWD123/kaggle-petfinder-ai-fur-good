@@ -3,6 +3,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      target: runtime
     image: furfund-studio:latest
     container_name: furfund-studio
     restart: unless-stopped
@@ -13,17 +14,18 @@ services:
       PETFINDER_DATA_DIR: /app/data
       FURFUND_DB_PATH: /app/storage/furfund.db
       FURFUND_FRONTEND_DIST: /app/webapp/frontend/dist
+      FURFUND_REQUIRE_LIVE_ML: "true"
       FURFUND_PORT: "8000"
     volumes:
-      - ${FURFUND_ARTIFACTS_DIR:-../artifacts/release}:/app/artifacts/release:ro
+      - ${FURFUND_ARTIFACTS_DIR:-/srv/furfund/artifacts/release}:/app/artifacts/release:ro
       - ${PETFINDER_DATA_DIR:-/srv/petfinder-data}:/app/data:ro
       - furfund_sqlite:/app/storage
     mem_limit: 1024m
-    cpus: 1.5
+    cpus: "1.0"
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; resp = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4); assert resp.status == 200"]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -105,7 +105,7 @@ export default function ShelterTriagePage({ navigate, health }) {
     setBundleSubmitting(true)
     try {
       const res = await api.createPledge({
-        pet_id: selectedIds[0],
+        pet_id: selectedIds.length === 1 ? selectedIds[0] : null,
         pet_name: `${selectedIds.length}-Pet Shelter Micro-Campaign`,
         rescuer_id: selectedRescuer || undefined,
         milestone_id: 'campaign_bundle',
@@ -533,6 +533,14 @@ export default function ShelterTriagePage({ navigate, health }) {
                     Seeded <strong>RM {bundleReceipt.amount_rm.toFixed(2)}</strong> for{' '}
                     <strong>{bundleReceipt.milestone_label}</strong>.
                   </div>
+                  {bundleReceipt.allocations?.length > 1 && (
+                    <div className="rounded-lg bg-surface p-2 text-[11px] font-mono text-ink-secondary">
+                      Per-pet split:{' '}
+                      {bundleReceipt.allocations
+                        .map((a) => `${a.pet_id}: RM ${Number(a.amount_rm).toFixed(2)}`)
+                        .join(' · ')}
+                    </div>
+                  )}
                   <p className="text-xs text-ink-secondary">{bundleReceipt.transparency_note}</p>
                 </div>
                 <div className="flex justify-end gap-2">
@@ -555,7 +563,11 @@ export default function ShelterTriagePage({ navigate, health }) {
               <form onSubmit={submitBundle} className="space-y-4">
                 <p className="text-sm text-ink-secondary">
                   Group <strong className="text-ink">{selectedIds.length}</strong> high-risk shelter pets into an
-                  itemized micro-fundraiser persisted directly in the local SQLite WAL database.
+                  itemized micro-fundraiser split evenly across each pet (~RM{' '}
+                  <strong className="font-mono text-ink">
+                    {(Number(bundleAmount || 0) / Math.max(1, selectedIds.length)).toFixed(2)}
+                  </strong>
+                  /pet) inside one atomic SQLite WAL transaction.
                 </p>
                 <label className="block">
                   <span className="mb-1 block text-xs font-semibold text-ink-secondary">

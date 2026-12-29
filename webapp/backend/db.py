@@ -1,4 +1,4 @@
-"""SQLite WAL persistence layer for FurFund Studio pledges and micro-campaigns."""
+"""SQLite WAL persistence layer with atomic per-pet bundle split accounting (P0-6 & P1-2)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,26 @@ from typing import Any
 from .config import STANDARD_MILESTONES
 
 
+def _split_amount_evenly(total_rm: float, pet_ids: list[str]) -> list[dict[str, Any]]:
+    """Split RM total evenly in integer sen/cents across unique pet_ids (remainder cent to first pet)."""
+    unique_ids: list[str] = []
+    for pid in pet_ids:
+        if pid and pid not in unique_ids:
+            unique_ids.append(pid)
+    if not unique_ids:
+        return []
+    total_cents = int(round(float(total_rm) * 100.0))
+    n = len(unique_ids)
+    base_cents, rem_cents = divmod(total_cents, n)
+    out = []
+    for idx, pid in enumerate(unique_ids):
+        cents = base_cents + (1 if idx < rem_cents else 0)
+        out.append({"pet_id": pid, "amount_rm": round(cents / 100.0, 2)})
+    return out
+
+
 class FurFundDB:
-    """Thread-safe SQLite WAL store for milestone pledges and shelter bundles."""
+    """Thread-safe SQLite WAL store for itemized milestone pledges and multi-pet campaign bundles."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
@@ -62,12 +80,22 @@ class FurFundDB:
                         amount_rm REAL NOT NULL,
                         donor_name TEXT NOT NULL,
                         pledge_type TEXT NOT NULL,
-                        estimated_risk_reduction_pct REAL NOT NULL DEFAULT 0.0,
                         note TEXT NOT NULL DEFAULT ''
+                    );
+
+                    CREATE TABLE IF NOT EXISTS pledge_allocations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        receipt_id TEXT NOT NULL,
+                        pet_id TEXT NOT NULL,
+                        milestone_id TEXT NOT NULL,
+                        amount_rm REAL NOT NULL,
+                        FOREIGN KEY (receipt_id) REFERENCES pledges(receipt_id) ON DELETE CASCADE
                     );
 
                     CREATE INDEX IF NOT EXISTS idx_pledges_pet_id ON pledges(pet_id);
                     CREATE INDEX IF NOT EXISTS idx_pledges_ts ON pledges(timestamp_utc DESC);
+                    CREATE INDEX IF NOT EXISTS idx_alloc_pet_id ON pledge_allocations(pet_id);
+                    CREATE INDEX IF NOT EXISTS idx_alloc_receipt ON pledge_allocations(receipt_id);
                     """
                 )
                 conn.commit()
@@ -88,27 +116,43 @@ class FurFundDB:
         pledge_type: str,
         note: str = "",
         bundled_pet_ids: list[str] | None = None,
+        allocations: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Atomically persist a pledge (and optional micro-campaign bundle) and return receipt."""
+        """Atomically persist a pledge + exact per-pet allocations in one SQLite WAL transaction."""
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         receipt_id = f"FF-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}"
+        total_rm = round(float(amount_rm), 2)
 
-        milestone_lookup = {m["id"]: m for m in STANDARD_MILESTONES}
-        if milestone_id in milestone_lookup:
-            est_drop = float(milestone_lookup[milestone_id]["risk_reduction_pct"])
-        elif pledge_type == "glow_up":
-            est_drop = round(min(6.0, max(1.5, amount_rm * 0.25)), 1)
-        else:
-            est_drop = round(min(22.0, max(2.0, amount_rm / 15.0)), 1)
+        # Build explicit normalized per-pet allocations (P1-2)
+        resolved_allocs: list[dict[str, Any]] = []
+        if allocations:
+            alloc_sum = round(sum(float(a["amount_rm"]) for a in allocations), 2)
+            if abs(alloc_sum - total_rm) > 0.02:
+                raise ValueError(
+                    f"Per-pet allocations sum (RM {alloc_sum:.2f}) does not match pledge amount (RM {total_rm:.2f})."
+                )
+            resolved_allocs = [
+                {"pet_id": str(a["pet_id"]), "amount_rm": round(float(a["amount_rm"]), 2)}
+                for a in allocations
+            ]
+        elif pledge_type == "campaign_bundle" and bundled_pet_ids:
+            resolved_allocs = _split_amount_evenly(total_rm, bundled_pet_ids)
+        elif pet_id:
+            resolved_allocs = [{"pet_id": str(pet_id), "amount_rm": total_rm}]
+
+        primary_pet_id = resolved_allocs[0]["pet_id"] if len(resolved_allocs) == 1 else (
+            None if len(resolved_allocs) > 1 else pet_id
+        )
 
         with self._lock:
             conn = self._connect()
             try:
                 active_campaign_id = campaign_id
-                if pledge_type == "campaign_bundle" and bundled_pet_ids:
+                bundle_ids = [a["pet_id"] for a in resolved_allocs] if pledge_type == "campaign_bundle" else []
+                if pledge_type == "campaign_bundle" and bundle_ids:
                     active_campaign_id = active_campaign_id or f"CMP-{uuid.uuid4().hex[:8].upper()}"
-                    goal_rm = max(amount_rm, float(len(bundled_pet_ids)) * 180.0)
-                    title = f"Micro-Campaign Bundle ({len(bundled_pet_ids)} High-Risk Pets)"
+                    goal_rm = max(total_rm, float(len(bundle_ids)) * 180.0)
+                    title = f"Micro-Campaign Bundle ({len(bundle_ids)} High-Risk Pets)"
                     conn.execute(
                         """
                         INSERT INTO campaigns (campaign_id, title, rescuer_id, pet_ids_json, goal_rm, raised_rm, status, created_at)
@@ -119,100 +163,125 @@ class FurFundDB:
                             active_campaign_id,
                             title,
                             rescuer_id,
-                            json.dumps(bundled_pet_ids),
+                            json.dumps(bundle_ids),
                             goal_rm,
-                            float(amount_rm),
+                            total_rm,
                             now_utc,
                         ),
                     )
                 elif active_campaign_id:
                     conn.execute(
                         "UPDATE campaigns SET raised_rm = raised_rm + ? WHERE campaign_id = ?",
-                        (float(amount_rm), active_campaign_id),
+                        (total_rm, active_campaign_id),
                     )
 
                 conn.execute(
                     """
                     INSERT INTO pledges (
                         receipt_id, timestamp_utc, pet_id, pet_name, rescuer_id, campaign_id,
-                        milestone_id, milestone_label, amount_rm, donor_name, pledge_type,
-                        estimated_risk_reduction_pct, note
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        milestone_id, milestone_label, amount_rm, donor_name, pledge_type, note
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         receipt_id,
                         now_utc,
-                        pet_id,
+                        primary_pet_id,
                         pet_name.strip() or "Shelter Pet",
                         rescuer_id,
                         active_campaign_id,
                         milestone_id,
                         milestone_label,
-                        round(float(amount_rm), 2),
+                        total_rm,
                         donor_name.strip() or "Kind Malaysian Donor",
                         pledge_type,
-                        est_drop,
                         note.strip(),
                     ),
                 )
+
+                for alloc in resolved_allocs:
+                    conn.execute(
+                        """
+                        INSERT INTO pledge_allocations (receipt_id, pet_id, milestone_id, amount_rm)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (receipt_id, alloc["pet_id"], milestone_id, alloc["amount_rm"]),
+                    )
+
                 conn.commit()
 
                 pet_total = 0.0
-                if pet_id:
+                if primary_pet_id:
                     row = conn.execute(
-                        "SELECT COALESCE(SUM(amount_rm), 0.0) AS total FROM pledges WHERE pet_id = ?",
-                        (pet_id,),
+                        "SELECT COALESCE(SUM(amount_rm), 0.0) AS total FROM pledge_allocations WHERE pet_id = ?",
+                        (primary_pet_id,),
                     ).fetchone()
                     pet_total = round(float(row["total"]), 2) if row else 0.0
                 else:
-                    pet_total = round(float(amount_rm), 2)
+                    pet_total = total_rm
             finally:
                 conn.close()
 
-        pet_goal_rm = sum(m["amount_rm"] for m in STANDARD_MILESTONES)  # RM 435.00 full care bundle
+        pet_goal_rm = round(sum(m["amount_rm"] for m in STANDARD_MILESTONES), 2)
+        split_summary = (
+            f" Split evenly across {len(resolved_allocs)} pets."
+            if len(resolved_allocs) > 1
+            else ""
+        )
         return {
             "receipt_id": receipt_id,
             "timestamp_utc": now_utc,
-            "pet_id": pet_id,
+            "pet_id": primary_pet_id,
             "pet_name": pet_name.strip() or "Shelter Pet",
             "milestone_id": milestone_id,
             "milestone_label": milestone_label,
-            "amount_rm": round(float(amount_rm), 2),
+            "amount_rm": total_rm,
             "donor_name": donor_name.strip() or "Kind Malaysian Donor",
             "pledge_type": pledge_type,
-            "estimated_risk_reduction_pct": est_drop,
+            "allocations": resolved_allocs,
             "pet_total_funded_rm": pet_total,
             "pet_goal_rm": pet_goal_rm,
             "verified_storage": "sqlite_wal",
             "transparency_note": (
-                f"100% itemized pledge logged in FurFund Studio SQLite WAL ledger for {milestone_label}. "
-                "Zero platform GPU/LLM overhead deducted."
+                f"Itemized shelter care pledge logged in local SQLite WAL ledger for {milestone_label}.{split_summary} "
+                "Zero platform GPU/LLM inference fee deducted."
             ),
         }
 
     def get_pet_funding_map(self) -> dict[str, float]:
-        """Return total RM funded per PetID."""
+        """Return total RM allocated per PetID across single pledges and multi-pet bundles."""
         with self._lock:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT pet_id, COALESCE(SUM(amount_rm), 0.0) AS total FROM pledges WHERE pet_id IS NOT NULL GROUP BY pet_id"
+                    "SELECT pet_id, COALESCE(SUM(amount_rm), 0.0) AS total FROM pledge_allocations GROUP BY pet_id"
                 ).fetchall()
                 return {str(r["pet_id"]): round(float(r["total"]), 2) for r in rows}
             finally:
                 conn.close()
 
     def get_pet_milestone_breakdown(self, pet_id: str) -> tuple[dict[str, float], list[dict[str, Any]]]:
-        """Return milestone_id -> funded RM map and recent pledges for one pet."""
+        """Return milestone_id -> allocated RM map and recent pledges touching this pet."""
         with self._lock:
             conn = self._connect()
             try:
                 ms_rows = conn.execute(
-                    "SELECT milestone_id, COALESCE(SUM(amount_rm), 0.0) AS total FROM pledges WHERE pet_id = ? GROUP BY milestone_id",
+                    """
+                    SELECT milestone_id, COALESCE(SUM(amount_rm), 0.0) AS total
+                    FROM pledge_allocations
+                    WHERE pet_id = ?
+                    GROUP BY milestone_id
+                    """,
                     (pet_id,),
                 ).fetchall()
                 pledge_rows = conn.execute(
-                    "SELECT * FROM pledges WHERE pet_id = ? ORDER BY timestamp_utc DESC LIMIT 12",
+                    """
+                    SELECT p.*, a.amount_rm AS allocated_rm
+                    FROM pledges p
+                    JOIN pledge_allocations a ON a.receipt_id = p.receipt_id
+                    WHERE a.pet_id = ?
+                    ORDER BY p.timestamp_utc DESC
+                    LIMIT 12
+                    """,
                     (pet_id,),
                 ).fetchall()
                 return (
@@ -223,7 +292,7 @@ class FurFundDB:
                 conn.close()
 
     def list_campaigns_and_pledges(self, limit: int = 30) -> dict[str, Any]:
-        """Return summary totals, active campaign bundles, and recent pledges."""
+        """Return summary totals, active campaign bundles, and recent pledges with accurate pet counts."""
         with self._lock:
             conn = self._connect()
             try:
@@ -231,10 +300,12 @@ class FurFundDB:
                     """
                     SELECT
                         COALESCE(SUM(amount_rm), 0.0) AS total_rm,
-                        COUNT(*) AS total_pledges,
-                        COUNT(DISTINCT pet_id) AS unique_pets
+                        COUNT(*) AS total_pledges
                     FROM pledges
                     """
+                ).fetchone()
+                uniq_row = conn.execute(
+                    "SELECT COUNT(DISTINCT pet_id) AS unique_pets FROM pledge_allocations"
                 ).fetchone()
                 camp_rows = conn.execute(
                     "SELECT * FROM campaigns ORDER BY created_at DESC LIMIT ?",
@@ -257,7 +328,7 @@ class FurFundDB:
                 return {
                     "total_pledged_rm": round(float(totals["total_rm"]), 2) if totals else 0.0,
                     "total_pledges": int(totals["total_pledges"]) if totals else 0,
-                    "unique_pets_funded": int(totals["unique_pets"]) if totals else 0,
+                    "unique_pets_funded": int(uniq_row["unique_pets"]) if uniq_row else 0,
                     "sqlite_wal": self.wal_enabled,
                     "campaigns": campaigns,
                     "recent_pledges": [dict(r) for r in pledge_rows],

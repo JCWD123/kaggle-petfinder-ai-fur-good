@@ -1,4 +1,4 @@
-"""Safe image serving, OpenCV diagnostics, auto-enhancement, and fallback SVG rendering."""
+"""Safe image serving, canonical OpenCV/ONNX preprocessing (parity with src/ml/vision_preprocess.py), and auto-enhance."""
 
 from __future__ import annotations
 
@@ -14,7 +14,15 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
+from .config import ALLOWED_PIL_FORMATS, MAX_IMAGE_PIXELS
+
+# Guard Pillow against decompression bombs globally (P1-4)
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
 PET_ID_RE = re.compile(r"^[A-Za-z0-9]{4,32}$")
+
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 3)
+IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 1, 3)
 
 DIAGNOSTIC_META: dict[str, dict[str, Any]] = {
     "Subject Focus": {
@@ -78,6 +86,10 @@ DIAGNOSTIC_META: dict[str, dict[str, Any]] = {
         "issue_tip": "Hold camera steady in brighter light or apply Auto-Enhance.",
     },
 }
+
+
+class UnsupportedImageFormatError(ValueError):
+    """Raised when uploaded file format is not strictly JPEG, PNG, or WEBP."""
 
 
 def validate_pet_id(pet_id: str) -> str:
@@ -153,12 +165,32 @@ def make_placeholder_svg(name: str, pet_type: int = 1, photo_amt: int = 0) -> by
 
 
 def decode_uploaded_image(raw_bytes: bytes) -> tuple[Image.Image, np.ndarray]:
-    """Decode uploaded image bytes to PIL RGB and OpenCV BGR array."""
+    """Validate format & pixel count BEFORE decoding pixels, returning PIL RGB and OpenCV BGR."""
     try:
         img = Image.open(io.BytesIO(raw_bytes))
-        img = ImageOps.exif_transpose(img).convert("RGB")
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Image pixel dimensions exceed the 25 MP safety limit.") from exc
     except Exception as exc:
         raise ValueError("Unsupported or corrupted image file. Please upload JPEG, PNG, or WEBP.") from exc
+
+    fmt = (img.format or "").upper()
+    if fmt not in ALLOWED_PIL_FORMATS:
+        raise UnsupportedImageFormatError(
+            f"Unsupported image format '{fmt or 'unknown'}'. Only JPEG, PNG, and WEBP are accepted."
+        )
+
+    width, height = img.size
+    if width <= 0 or height <= 0 or (width * height) > MAX_IMAGE_PIXELS:
+        raise ValueError(
+            f"Image dimensions ({width}x{height}) exceed the {MAX_IMAGE_PIXELS:,} pixel safety limit."
+        )
+
+    try:
+        img = ImageOps.exif_transpose(img).convert("RGB")
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Image pixel dimensions exceed the 25 MP safety limit.") from exc
+    except Exception as exc:
+        raise ValueError("Corrupted image payload could not be decoded.") from exc
 
     # Cap working dimension to protect RAM/CPU
     max_side = 1280
@@ -173,47 +205,51 @@ def decode_uploaded_image(raw_bytes: bytes) -> tuple[Image.Image, np.ndarray]:
     return img, bgr
 
 
-def preprocess_for_onnx(pil_img: Image.Image, size: int = 224) -> np.ndarray:
-    """Convert PIL RGB image to [1, 3, 224, 224] float32 ImageNet-normalized tensor."""
-    resized = pil_img.resize((size, size), Image.Resampling.BICUBIC)
-    arr = np.asarray(resized, dtype=np.float32) / 255.0
-    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-    arr = (arr - mean) / std
-    arr = np.transpose(arr, (2, 0, 1))
-    return np.expand_dims(arr, axis=0).astype(np.float32)
+def preprocess_bgr_for_onnx(bgr: np.ndarray, size: int = 224) -> np.ndarray:
+    """BGR uint8 -> [1, 3, 224, 224] float32 ImageNet-normalized tensor (exact parity with src/ml/vision_preprocess.py)."""
+    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    resized = cv2.resize(rgb, (size, size), interpolation=cv2.INTER_AREA)
+    x = resized.astype(np.float32) / 255.0
+    x = (x - IMAGENET_MEAN) / IMAGENET_STD
+    chw = np.transpose(x, (2, 0, 1)).astype(np.float32)
+    return np.expand_dims(chw, axis=0)
 
 
 def compute_cv_photo_metrics(bgr: np.ndarray) -> dict[str, float]:
-    """Compute real OpenCV photographic diagnostics (sharpness, exposure, contrast, focus)."""
+    """Compute canonical OpenCV photo metrics matching src/ml/vision_preprocess.py byte-for-byte."""
     h, w = bgr.shape[:2]
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-
+    aspect_ratio = float(w) / float(max(1, h))
+    scale = 256.0 / float(max(h, w))
+    small = cv2.resize(
+        bgr,
+        (max(16, int(round(w * scale))), max(16, int(round(h * scale)))),
+        interpolation=cv2.INTER_AREA,
+    )
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-    brightness = float(np.mean(lab[:, :, 0]))  # 0..255
-    contrast = float(np.std(gray))
-    saturation = float(np.mean(hsv[:, :, 1]))
+    sharpness = float(np.log1p(max(0.0, lap_var)))
+    brightness = float(gray.mean() / 255.0)
+    contrast = float(gray.std() / 255.0)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    saturation = float(hsv[:, :, 1].mean() / 255.0)
+    edges = cv2.Canny(gray, 80, 180)
+    edge_density = float((edges > 0).mean())
 
-    # Center vs border focus & detail ratio
-    ch0, ch1 = int(h * 0.22), int(h * 0.78)
-    cw0, cw1 = int(w * 0.22), int(w * 0.78)
+    # Auxiliary UI/fallback signals derived from same 256px small gray image
+    sh, sw = gray.shape[:2]
+    ch0, ch1 = int(sh * 0.22), int(sh * 0.78)
+    cw0, cw1 = int(sw * 0.22), int(sw * 0.78)
     center_gray = gray[ch0:ch1, cw0:cw1] if ch1 > ch0 and cw1 > cw0 else gray
     center_lap = float(cv2.Laplacian(center_gray, cv2.CV_64F).var())
-    center_focus_ratio = float(center_lap / (lap_var + 1e-3))
-
-    # Straight-line bar/cage proxy (Hough or high-frequency vertical edges)
-    edges = cv2.Canny(gray, 70, 160)
-    edge_density = float(np.mean(edges > 0))
+    center_focus_ratio = float(min(3.0, center_lap / (lap_var + 1e-3)))
     border_dark_frac = float(
         np.mean(
             np.concatenate(
                 [
-                    gray[: max(1, h // 10), :].ravel(),
-                    gray[max(0, h - h // 10) :, :].ravel(),
-                    gray[:, : max(1, w // 10)].ravel(),
-                    gray[:, max(0, w - w // 10) :].ravel(),
+                    gray[: max(1, sh // 10), :].ravel(),
+                    gray[max(0, sh - sh // 10) :, :].ravel(),
+                    gray[:, : max(1, sw // 10)].ravel(),
+                    gray[:, max(0, sw - sw // 10) :].ravel(),
                 ]
             )
             < 35
@@ -221,14 +257,22 @@ def compute_cv_photo_metrics(bgr: np.ndarray) -> dict[str, float]:
     )
 
     return {
-        "sharpness_laplacian": round(lap_var, 2),
-        "brightness_mean": round(brightness, 2),
-        "contrast_rms": round(contrast, 2),
-        "saturation_mean": round(saturation, 2),
-        "center_focus_ratio": round(min(3.0, center_focus_ratio), 3),
+        # Exact canonical feature names & units matching src/ml/vision_preprocess.py
+        "photo_cv_sharpness": round(sharpness, 5),
+        "photo_cv_brightness": round(brightness, 5),
+        "photo_cv_contrast": round(contrast, 5),
+        "photo_cv_saturation": round(saturation, 5),
+        "photo_cv_aspect_ratio": round(aspect_ratio, 5),
+        "photo_cv_edge_density": round(edge_density, 5),
+        # Display helpers (explicit canonical units)
+        "sharpness_laplacian": round(sharpness, 3),
+        "brightness_mean": round(brightness, 3),
+        "contrast_rms": round(contrast, 3),
+        "saturation_mean": round(saturation, 3),
         "edge_density": round(edge_density, 4),
+        "aspect_ratio": round(aspect_ratio, 3),
+        "center_focus_ratio": round(center_focus_ratio, 3),
         "border_dark_frac": round(border_dark_frac, 4),
-        "aspect_ratio": round(w / max(1.0, float(h)), 3),
         "width": float(w),
         "height": float(h),
     }
@@ -242,14 +286,20 @@ def compute_cv_visual_embedding(bgr: np.ndarray, dim: int = 32) -> np.ndarray:
     s_hist = cv2.calcHist([hsv], [1], None, [8], [0, 256]).ravel()
     v_hist = cv2.calcHist([hsv], [2], None, [8], [0, 256]).ravel()
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    # 4 coarse spatial texture moments
     q = [
         float(np.mean(gray[:48, :48])) / 255.0,
         float(np.mean(gray[:48, 48:])) / 255.0,
         float(np.mean(gray[48:, :48])) / 255.0,
         float(np.mean(gray[48:, 48:])) / 255.0,
     ]
-    vec = np.concatenate([h_hist / (h_hist.sum() + 1e-6), s_hist / (s_hist.sum() + 1e-6), v_hist / (v_hist.sum() + 1e-6), np.array(q, dtype=np.float32)]).astype(np.float32)
+    vec = np.concatenate(
+        [
+            h_hist / (h_hist.sum() + 1e-6),
+            s_hist / (s_hist.sum() + 1e-6),
+            v_hist / (v_hist.sum() + 1e-6),
+            np.array(q, dtype=np.float32),
+        ]
+    ).astype(np.float32)
     vec = vec[:dim]
     norm = float(np.linalg.norm(vec))
     return vec / norm if norm > 1e-8 else vec
@@ -264,7 +314,6 @@ def auto_enhance_pet_image(pil_img: Image.Image) -> tuple[Image.Image, np.ndarra
     h, w = bgr.shape[:2]
     metrics_before = compute_cv_photo_metrics(bgr)
 
-    # 1. Gentle portrait crop if extreme aspect ratio or dark vignette borders
     aspect = w / max(1.0, float(h))
     if aspect > 1.65:
         target_w = int(h * 1.35)
@@ -281,7 +330,6 @@ def auto_enhance_pet_image(pil_img: Image.Image) -> tuple[Image.Image, np.ndarra
         bgr = bgr[mh : h - mh, mw : w - mw]
         notes.append("Tightened framing to reduce dark background borders.")
 
-    # 2. CLAHE luminance + gentle exposure lift in LAB space
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
     mean_l = float(np.mean(l_ch))
@@ -289,7 +337,7 @@ def auto_enhance_pet_image(pil_img: Image.Image) -> tuple[Image.Image, np.ndarra
         gamma = 0.78 if mean_l < 85.0 else 0.88
         lut = np.array([min(255, int(((i / 255.0) ** gamma) * 255.0)) for i in range(256)], dtype=np.uint8)
         l_ch = cv2.LUT(l_ch, lut)
-        notes.append(f"Lifted low-light kennel exposure (brightness {mean_l:.0f} -> balanced daylight).")
+        notes.append(f"Lifted low-light kennel exposure (brightness {mean_l / 255.0:.2f} -> balanced daylight).")
     elif mean_l > 185.0:
         lut = np.array([min(255, int(((i / 255.0) ** 1.15) * 255.0)) for i in range(256)], dtype=np.uint8)
         l_ch = cv2.LUT(l_ch, lut)
@@ -300,7 +348,6 @@ def auto_enhance_pet_image(pil_img: Image.Image) -> tuple[Image.Image, np.ndarra
     enhanced_bgr = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
     notes.append("Applied local CLAHE contrast to bring out eye and coat clarity.")
 
-    # 3. Gentle saturation & unsharp mask for crisp fur texture
     hsv = cv2.cvtColor(enhanced_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
     hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.08, 0, 255)
     enhanced_bgr = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
@@ -316,7 +363,10 @@ def auto_enhance_pet_image(pil_img: Image.Image) -> tuple[Image.Image, np.ndarra
     preview = enhanced_pil.copy()
     if max(preview.width, preview.height) > 760:
         s = 760.0 / float(max(preview.width, preview.height))
-        preview = preview.resize((max(1, int(preview.width * s)), max(1, int(preview.height * s))), Image.Resampling.LANCZOS)
+        preview = preview.resize(
+            (max(1, int(preview.width * s)), max(1, int(preview.height * s))),
+            Image.Resampling.LANCZOS,
+        )
     preview.save(buf, format="JPEG", quality=86, optimize=True)
     b64 = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
     return enhanced_pil, enhanced_bgr, b64, notes

@@ -1,9 +1,10 @@
-"""Configuration and domain constants for FurFund Studio."""
+"""Configuration and canonical domain constants for FurFund Studio."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WEBAPP_DIR = Path(__file__).resolve().parents[1]
@@ -38,13 +39,73 @@ DEFAULT_FRONTEND_DIST = Path(
     )
 )
 
+DEFAULT_REQUIRE_LIVE_ML = os.environ.get("FURFUND_REQUIRE_LIVE_ML", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB hard limit per DESIGN.md & MODEL_CONTRACT.md
+MAX_IMAGE_PIXELS = 25_000_000       # Decompression-bomb guard (~5000x5000 max)
+INFERENCE_TIMEOUT_SECONDS = 10.0    # Hard SLA deadline per APP_ARCHITECTURE_GUIDE.md
+MAX_CONCURRENT_SCORES = 4           # Bounded thread concurrency
+
+ALLOWED_PIL_FORMATS = {"JPEG", "PNG", "WEBP"}
 ALLOWED_IMAGE_CONTENT_TYPES = {
     "image/jpeg",
     "image/jpg",
     "image/png",
     "image/webp",
 }
+
+# Strict server-controlled HTTPS BYOK provider allowlist (SSRF prevention — P0-1)
+ALLOWED_BYOK_PROVIDERS: dict[str, dict[str, str]] = {
+    "openai": {
+        "label": "OpenAI",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "default_model": "gpt-4o-mini",
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "default_model": "openai/gpt-4o-mini",
+    },
+    "groq": {
+        "label": "Groq",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "default_model": "llama-3.1-8b-instant",
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "url": "https://api.deepseek.com/v1/chat/completions",
+        "default_model": "deepseek-chat",
+    },
+    "gemini_openai": {
+        "label": "Google Gemini (OpenAI-compat)",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "default_model": "gemini-2.0-flash",
+    },
+}
+
+# All 7 release files + manifest.json required for verified fail-closed live_ml mode (P0-3)
+REQUIRED_RELEASE_FILES = (
+    "pawpularity_vision.onnx",
+    "lgbm_long_stay.txt",
+    "lgbm_long_stay_calibrator.json",
+    "lgbm_adoption_speed.txt",
+    "text_pipeline.json",
+    "shelter_catalog.parquet",
+    "twin_index.npz",
+)
+
+REQUIRED_MANIFEST_GATES = (
+    "rescuer_zero_leakage",
+    "swapguard_pass",
+    "counterfactual_guard_pass",
+    "pawpularity_swapguard_pass",
+    "all_gates_pass",
+)
 
 PAWPULARITY_DIAGNOSTICS = [
     "Subject Focus",
@@ -65,110 +126,187 @@ PAWPULARITY_DIAGNOSTICS = [
 IMMUTABLE_FEATURES = [
     "Type",
     "Age",
+    "age_log1p",
+    "age_bucket",
     "Breed1",
     "Breed2",
     "is_mixed_breed",
+    "breed1_freq",
     "Gender",
     "Color1",
     "Color2",
     "Color3",
+    "num_colors",
     "MaturitySize",
     "FurLength",
-    "Health",
-    "Quantity",
-    "State",
-    "Sterilized",
     "Vaccinated",
     "Dewormed",
+    "Sterilized",
+    "Health",
+    "Quantity",
+    "is_litter",
+    "State",
+    "state_freq",
 ]
 
 MODIFIABLE_FEATURES = [
     "PhotoAmt",
-    "pawpularity_score",
-    "photo_blur_prob",
-    "photo_occlusion_prob",
-    "photo_eyes_prob",
-    "photo_face_prob",
-    "photo_near_prob",
-    "photo_cv_sharpness",
-    "photo_cv_brightness",
+    "has_photo",
+    "VideoAmt",
+    "has_name",
+    "Fee",
+    "has_fee",
+    "fee_log1p",
+    "medical_info_unknown_count",
     "desc_len",
     "desc_word_count",
+    "desc_line_count",
+    "desc_exclamation_count",
+    "desc_digit_count",
+    "desc_upper_ratio",
     "desc_has_medical_clarity",
     "desc_has_personality_story",
     "desc_has_adoption_cta",
-    "medical_info_unknown_count",
-    "Fee",
+    "desc_sentiment_proxy",
+    "sent_score",
+    "sent_magnitude",
+    "sent_n_sentences",
+    "pawpularity_score",
+    "photo_subject_focus_prob",
+    "photo_eyes_prob",
+    "photo_face_prob",
+    "photo_near_prob",
+    "photo_action_prob",
+    "photo_accessory_prob",
+    "photo_group_prob",
+    "photo_collage_prob",
+    "photo_human_prob",
+    "photo_occlusion_prob",
+    "photo_info_prob",
+    "photo_blur_prob",
+    "photo_cv_sharpness",
+    "photo_cv_brightness",
+    "photo_cv_contrast",
+    "photo_cv_saturation",
+    "photo_cv_aspect_ratio",
+    "photo_cv_edge_density",
 ]
 
-# Itemized Malaysian RM Care Milestones for Micro-Sponsorship
+# Itemized Malaysian RM Care Milestones — transparent shelter cost breakdown ONLY
+# (Zero fabricated clinical risk-reduction percentages — P0-6)
 STANDARD_MILESTONES = [
     {
         "id": "deworming",
         "label": "Deworming & Flea Care",
         "label_bm": "Rawatan Cacing & Kutu",
         "amount_rm": 25.0,
-        "description": "Broad-spectrum deworming and parasite treatment with shelter vet record.",
-        "risk_reduction_pct": 3.5,
+        "care_scope": "Itemized preventive vet care",
+        "description": "Covers broad-spectrum deworming and parasite treatment with shelter vet receipt.",
     },
     {
         "id": "vaccination",
         "label": "Core Vaccination",
         "label_bm": "Vaksinasi Asas",
         "amount_rm": 80.0,
-        "description": "DHPPiL / FVRCP core vaccination + digital health card for listing clarity.",
-        "risk_reduction_pct": 8.0,
+        "care_scope": "Itemized clinic vaccination",
+        "description": "Covers DHPPiL / FVRCP core vaccination and confirmed shelter health record.",
     },
     {
         "id": "spay_neuter",
         "label": "Spay / Neuter Surgery",
         "label_bm": "Pembedahan Pemandulan",
         "amount_rm": 150.0,
-        "description": "Subsidized shelter sterilization procedure to unlock ready-to-adopt status.",
-        "risk_reduction_pct": 11.5,
+        "care_scope": "Subsidized shelter surgery",
+        "description": "Covers subsidized NGO shelter sterilization procedure and post-op recovery care.",
     },
     {
         "id": "boarding_30d",
         "label": "30-Day Shelter Boarding & Food",
         "label_bm": "Makanan & Penjagaan 30 Hari",
         "amount_rm": 180.0,
-        "description": "Safe shelter kennel/cattery care, nutritious meals, and photo-shoot session.",
-        "risk_reduction_pct": 14.0,
+        "care_scope": "Monthly food & safe kennel care",
+        "description": "Covers 30 days of nutritious meals, clean kennel/cattery care, and shelter upkeep.",
     },
 ]
 
-# Transparent Malaysian Shelter Monthly Care Cost Baseline (RM / month)
-# Grounded in Malaysian NGO shelter norms (SPCA / PAWS / independent foster costs)
+# Canonical AdoptionSpeed class -> expected stay days midpoint (matches src/ml/config.py:221)
+SPEED_CLASS_DAYS: dict[int, float] = {
+    0: 0.5,
+    1: 4.0,
+    2: 19.0,
+    3: 60.0,
+    4: 150.0,
+}
+
+DEFAULT_CARE_COST_FORMULAS: dict[str, Any] = {
+    "dog_base_by_size": {"1": 150.0, "2": 190.0, "3": 240.0, "4": 290.0},
+    "cat_base_by_size": {"1": 110.0, "2": 125.0, "3": 140.0, "4": 155.0},
+    "health_surcharge": {"2": 120.0, "3": 320.0},
+    "unvaccinated_amortized_rm": 25.0,
+    "undewormed_amortized_rm": 10.0,
+    "unsterilized_amortized_rm": 35.0,
+    "litter_step": 0.55,
+    "litter_qty_cap": 8,
+}
+
+
 def estimate_monthly_care_rm(
     pet_type: int,
     maturity_size: int = 2,
     health: int = 1,
     quantity: int = 1,
+    vaccinated: int = 3,
+    dewormed: int = 3,
+    sterilized: int = 3,
     base_multiplier: float = 1.0,
+    formulas: dict[str, Any] | None = None,
 ) -> float:
-    """Compute transparent monthly RM care cost baseline for a shelter pet."""
-    base = 180.0 if int(pet_type) == 1 else 135.0  # Dog vs Cat baseline
-    size_add = {1: 0.0, 2: 20.0, 3: 55.0, 4: 90.0}.get(int(maturity_size), 20.0)
-    health_add = {1: 0.0, 2: 110.0, 3: 240.0}.get(int(health), 0.0)
-    qty = max(1, min(int(quantity), 10))
-    litter_factor = 1.0 + 0.55 * (qty - 1)
-    return round((base + size_add + health_add) * litter_factor * base_multiplier, 2)
+    """Canonical Malaysian RM monthly shelter care-cost baseline (100% parity with src/ml/config.py)."""
+    cfg = formulas or DEFAULT_CARE_COST_FORMULAS
+    is_dog = int(pet_type) == 1
+    size = int(maturity_size) if int(maturity_size) in (1, 2, 3, 4) else 2
+
+    base_map = cfg.get("dog_base_by_size" if is_dog else "cat_base_by_size") or (
+        DEFAULT_CARE_COST_FORMULAS["dog_base_by_size" if is_dog else "cat_base_by_size"]
+    )
+    monthly = float(base_map.get(str(size), base_map.get(size, 190.0 if is_dog else 125.0)))
+
+    health_map = cfg.get("health_surcharge") or DEFAULT_CARE_COST_FORMULAS["health_surcharge"]
+    h = int(health)
+    if str(h) in health_map:
+        monthly += float(health_map[str(h)])
+    elif h in health_map:
+        monthly += float(health_map[h])
+
+    if int(vaccinated) != 1:
+        monthly += float(cfg.get("unvaccinated_amortized_rm", 25.0))
+    if int(dewormed) != 1:
+        monthly += float(cfg.get("undewormed_amortized_rm", 10.0))
+    if int(sterilized) != 1:
+        monthly += float(cfg.get("unsterilized_amortized_rm", 35.0))
+
+    qty_cap = int(cfg.get("litter_qty_cap", 8))
+    litter_step = float(cfg.get("litter_step", 0.55))
+    qty = max(1, min(int(quantity), qty_cap))
+    scale = 1.0 + litter_step * (qty - 1)
+    return round(monthly * scale * float(base_multiplier), 2)
 
 
-# Expected stay days mapping by AdoptionSpeed class (PetFinder.my definitions)
-SPEED_CLASS_DAYS = {
-    0: 1.0,    # Same day
-    1: 4.5,    # 1-7 days
-    2: 18.0,   # 8-30 days
-    3: 60.0,   # 31-90 days
-    4: 135.0,  # >100 days (Long-stay / No adoption after 100 days)
-}
+def expected_stay_days_for_class(speed_class: int, business_formulas: dict[str, Any] | None = None) -> float:
+    """Return canonical expected stay days midpoint matching src/ml/config.py / manifest.json."""
+    mapping = (business_formulas or {}).get("speed_class_expected_days")
+    if isinstance(mapping, dict):
+        if str(speed_class) in mapping:
+            return float(mapping[str(speed_class)])
+        if speed_class in mapping:
+            return float(mapping[speed_class])
+    return float(SPEED_CLASS_DAYS.get(int(speed_class), 60.0))
+
 
 SIMPSONS_PARADOX_NOTE = (
     "Stage-1 EDA on 14,993 PetFinder.my listings revealed an Age-Sterilization Simpson's Paradox: "
     "older pets are far more likely to already be sterilized AND also face higher baseline long-stay risk, "
     "making naive observational models falsely suggest that sterilization increases risk. FurFund Studio "
-    "therefore locks all immutable biological/clinical traits during counterfactual simulation and only "
-    "optimizes modifiable listing & visual levers (photo count, photo clarity, bilingual story/CTA, "
-    "resolving 'Not Sure' medical fields, and transparent fee framing)."
+    "therefore locks all 23 immutable biological/clinical traits during counterfactual simulation and only "
+    "perturbs explicitly selected modifiable listing & visual levers."
 )

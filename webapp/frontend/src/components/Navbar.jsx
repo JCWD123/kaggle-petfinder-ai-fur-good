@@ -12,7 +12,7 @@ export default function Navbar({ currentPath, navigate, health, economics }) {
   const [mobileOpen, setMobileOpen] = useState(false)
 
   const latency = economics?.latency_ms?.pet_score_p50
-  const latencyLabel = latency !== undefined ? `${latency.toFixed(1)}ms` : '<25ms'
+  const latencyLabel = latency != null ? `${Number(latency).toFixed(1)}ms` : 'CPU Ready'
   const isLiveMl = health?.mode === 'live_ml'
 
   const handleNav = (path) => {

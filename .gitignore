@@ -1,6 +1,9 @@
 # Local machine-specific state & runtime outputs
 .local/
 .worktrees/
+.env
+deploy/.env
+!.env.example
 __pycache__/
 *.py[cod]
 *.egg-info/

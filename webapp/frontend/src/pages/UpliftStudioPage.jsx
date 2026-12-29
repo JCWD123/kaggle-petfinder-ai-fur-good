@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Camera,
   CheckCircle2,
   Download,
   Image as ImageIcon,
@@ -21,21 +20,29 @@ import {
   downloadSvgString,
 } from '../utils/cardExporter'
 
+const BYOK_PROVIDERS = [
+  { id: 'openai', label: 'OpenAI (api.openai.com)', defaultModel: 'gpt-4o-mini' },
+  { id: 'openrouter', label: 'OpenRouter (openrouter.ai)', defaultModel: 'openai/gpt-4o-mini' },
+  { id: 'groq', label: 'Groq (api.groq.com)', defaultModel: 'llama-3.1-8b-instant' },
+  { id: 'deepseek', label: 'DeepSeek (api.deepseek.com)', defaultModel: 'deepseek-chat' },
+  { id: 'gemini_openai', label: 'Google Gemini (generativelanguage.googleapis.com)', defaultModel: 'gemini-2.0-flash' },
+]
+
 export default function UpliftStudioPage({ initialPetId, navigate }) {
   const [featuredPets, setFeaturedPets] = useState([])
   const [petDetail, setPetDetail] = useState(null)
   const [loadingPet, setLoadingPet] = useState(true)
   const [error, setError] = useState('')
 
-  // Editable modifiable listing controls
-  const [simPhotoAmt, setSimPhotoAmt] = useState(6)
-  const [simPawpularity, setSimPawpularity] = useState(68)
-  const [simResolveMed, setSimResolveMed] = useState(true)
-  const [simStoryCta, setSimStoryCta] = useState(true)
-  const [simFee, setSimFee] = useState(50)
+  // Editable modifiable listing controls (initialized to pet's actual current state)
+  const [simPhotoAmt, setSimPhotoAmt] = useState(1)
+  const [simPawpularity, setSimPawpularity] = useState(40)
+  const [simResolveMed, setSimResolveMed] = useState(false)
+  const [simStoryCta, setSimStoryCta] = useState(false)
+  const [simFee, setSimFee] = useState(0)
   const [descriptionDraft, setDescriptionDraft] = useState('')
 
-  // Live score response from POST /api/score/pet
+  // Single live baseline & live simulation response from POST /api/score/pet (P0-5 & P0-7)
   const [liveScore, setLiveScore] = useState(null)
   const [scoringPet, setScoringPet] = useState(false)
 
@@ -48,15 +55,38 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
   const [showEnhanced, setShowEnhanced] = useState(false)
   const fileInputRef = useRef(null)
 
-  // Share card & optional BYOK copy polish
+  // Share card & strictly allowlisted BYOK copy polish (P0-1)
   const [cardLang, setCardLang] = useState('en')
   const [copyResult, setCopyResult] = useState(null)
   const [byokOpen, setByokOpen] = useState(false)
+  const [byokProvider, setByokProvider] = useState('openai')
   const [byokKey, setByokKey] = useState('')
-  const [byokBaseUrl, setByokBaseUrl] = useState('https://api.openai.com/v1')
   const [byokModel, setByokModel] = useState('gpt-4o-mini')
   const [polishing, setPolishing] = useState(false)
   const [exporting, setExporting] = useState(false)
+
+  const buildVisionOverrides = useCallback((pr, useEnhanced) => {
+    if (!pr) return {}
+    const diagFeats =
+      useEnhanced && pr.enhanced_diagnostics_features
+        ? pr.enhanced_diagnostics_features
+        : pr.diagnostics_features || {}
+    const cv = useEnhanced && pr.enhanced_cv_metrics ? pr.enhanced_cv_metrics : pr.cv_metrics || {}
+    const paw =
+      useEnhanced && pr.enhanced_pawpularity_score != null
+        ? pr.enhanced_pawpularity_score
+        : pr.pawpularity_score
+    return {
+      pawpularity_score: paw,
+      ...diagFeats,
+      photo_cv_sharpness: cv.photo_cv_sharpness,
+      photo_cv_brightness: cv.photo_cv_brightness,
+      photo_cv_contrast: cv.photo_cv_contrast,
+      photo_cv_saturation: cv.photo_cv_saturation,
+      photo_cv_aspect_ratio: cv.photo_cv_aspect_ratio,
+      photo_cv_edge_density: cv.photo_cv_edge_density,
+    }
+  }, [])
 
   const loadPet = useCallback(async (petId) => {
     setLoadingPet(true)
@@ -65,40 +95,41 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
     setUploadedFile(null)
     setShowEnhanced(false)
     setCopyResult(null)
+    setLiveScore(null)
     try {
       const det = await api.getPetDetail(petId)
       setPetDetail(det)
       const p = det.pet
+      const initPhoto = p.photo_amt
+      const initPaw = Math.round(p.pawpularity_score ?? 37)
+      const initFee = Math.round(p.fee)
+
       setDescriptionDraft(p.description || '')
-      setSimPhotoAmt(Math.max(p.photo_amt, 6))
-      setSimPawpularity(Math.max(Math.round(p.pawpularity_score || 40), 68))
-      setSimFee(p.fee > 150 ? 50 : Math.round(p.fee))
-      setSimResolveMed(p.vaccinated === 3 || p.dewormed === 3 || p.sterilized === 3)
-      setSimStoryCta(true)
+      setSimPhotoAmt(initPhoto)
+      setSimPawpularity(initPaw)
+      setSimFee(initFee)
+      setSimResolveMed(false)
+      setSimStoryCta(false)
       setPhotoPreviewUrl(p.image_url)
 
-      setLiveScore({
-        mode: det.mode,
-        latency_ms: 0.5,
-        prob_long_stay: p.prob_long_stay,
-        pred_speed_class: p.pred_speed_class,
-        expected_stay_days: p.expected_stay_days,
-        est_monthly_care_rm: p.est_monthly_care_rm,
-        funding_priority_score: p.funding_priority_score,
-        urgency_tier: p.urgency_tier,
-        shap_base_value: det.shap_base_value,
-        shap_contributions: det.shap_contributions,
-        counterfactual: det.counterfactual,
+      // Compute ONE genuine live baseline via POST /api/score/pet hydrated by pet_id (P0-4, P0-5, P0-7)
+      const baseline = await api.scorePet({
+        pet_id: p.pet_id,
+        sim_photo_amt: initPhoto,
+        sim_pawpularity_score: p.photo_amt > 0 ? initPaw : null,
+        sim_resolve_unknown_medical: false,
+        sim_add_story_and_cta: false,
+        sim_fee: initFee,
       })
+      setLiveScore(baseline)
 
-      // Auto-run Photo Clinic if pet has an image on disk
       if (p.has_image) {
         setScoringPhoto(true)
         api
-          .scorePhoto({ samplePetId: p.pet_id, autoEnhance: false })
+          .scorePhoto({ samplePetId: p.pet_id, excludePetId: p.pet_id, autoEnhance: false })
           .then((pr) => {
             setPhotoResult(pr)
-            setSimPawpularity(Math.min(92, Math.max(Math.round(pr.pawpularity_score + 14), 68)))
+            setSimPawpularity(Math.round(pr.pawpularity_score))
           })
           .catch(() => setPhotoResult(null))
           .finally(() => setScoringPhoto(false))
@@ -112,7 +143,6 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
     }
   }, [])
 
-  // Load 3 featured real shelter pets on mount
   useEffect(() => {
     api
       .getPets({ limit: 3 })
@@ -128,40 +158,26 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
       })
   }, [initialPetId, loadPet])
 
-  // Live re-score counterfactual whenever modifiable sliders change
   const runCounterfactualScore = useCallback(
     async (overrides = {}) => {
       if (!petDetail?.pet) return
       const p = petDetail.pet
       setScoringPet(true)
       try {
+        const useEnh = overrides.showEnhanced ?? showEnhanced
+        const pr = overrides.photoResult !== undefined ? overrides.photoResult : photoResult
+        const visionPayload = overrides.includeVisionOverrides ? buildVisionOverrides(pr, useEnh) : {}
+
+        const targetPhotos = overrides.simPhotoAmt ?? simPhotoAmt
+        const targetPaw = overrides.simPawpularity ?? simPawpularity
+
+        // Hydrate all 87 features server-side by pet_id and pass strictly isolated slider levers (P0-4 & P0-5)
         const res = await api.scorePet({
           pet_id: p.pet_id,
-          name: p.name,
-          type: p.type,
-          age: p.age,
-          breed1: p.breed1,
-          gender: p.gender,
-          color1: p.color1,
-          maturity_size: p.maturity_size,
-          fur_length: p.fur_length,
-          vaccinated: p.vaccinated,
-          dewormed: p.dewormed,
-          sterilized: p.sterilized,
-          health: p.health,
-          quantity: p.quantity,
-          state: p.state,
-          fee: p.fee,
-          photo_amt: p.photo_amt,
           description: overrides.description ?? descriptionDraft,
-          pawpularity_score: photoResult?.pawpularity_score ?? p.pawpularity_score ?? 38,
-          photo_blur_prob: photoResult?.diagnostics_map?.Blur ?? 0.18,
-          photo_occlusion_prob: photoResult?.diagnostics_map?.Occlusion ?? 0.22,
-          photo_eyes_prob: photoResult?.diagnostics_map?.Eyes ?? 0.65,
-          photo_face_prob: photoResult?.diagnostics_map?.Face ?? 0.72,
-          photo_near_prob: photoResult?.diagnostics_map?.Near ?? 0.58,
-          sim_photo_amt: overrides.simPhotoAmt ?? simPhotoAmt,
-          sim_pawpularity_score: overrides.simPawpularity ?? simPawpularity,
+          ...visionPayload,
+          sim_photo_amt: targetPhotos,
+          sim_pawpularity_score: targetPhotos > 0 ? targetPaw : null,
           sim_resolve_unknown_medical: overrides.simResolveMed ?? simResolveMed,
           sim_add_story_and_cta: overrides.simStoryCta ?? simStoryCta,
           sim_fee: overrides.simFee ?? simFee,
@@ -177,6 +193,8 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
       petDetail,
       descriptionDraft,
       photoResult,
+      showEnhanced,
+      buildVisionOverrides,
       simPhotoAmt,
       simPawpularity,
       simResolveMed,
@@ -194,13 +212,27 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
     setPhotoError('')
     setUploadedFile(file)
     setShowEnhanced(false)
-    const objUrl = URL.createObjectURL(file)
-    setPhotoPreviewUrl(objUrl)
+    setPhotoPreviewUrl(URL.createObjectURL(file))
 
     setScoringPhoto(true)
     try {
-      const res = await api.scorePhoto({ file, autoEnhance: false })
+      const res = await api.scorePhoto({
+        file,
+        excludePetId: petDetail?.pet?.pet_id || null,
+        autoEnhance: false,
+      })
       setPhotoResult(res)
+      const nextPaw = Math.round(res.pawpularity_score)
+      const nextPhotos = Math.max(1, simPhotoAmt)
+      setSimPawpularity(nextPaw)
+      setSimPhotoAmt(nextPhotos)
+      await runCounterfactualScore({
+        photoResult: res,
+        showEnhanced: false,
+        includeVisionOverrides: true,
+        simPhotoAmt: nextPhotos,
+        simPawpularity: nextPaw,
+      })
     } catch (err) {
       setPhotoError(err.message)
     } finally {
@@ -216,13 +248,20 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
       const res = await api.scorePhoto({
         file: uploadedFile,
         samplePetId: uploadedFile ? null : petDetail.pet.pet_id,
+        excludePetId: petDetail?.pet?.pet_id || null,
         autoEnhance: true,
       })
       setPhotoResult(res)
       setShowEnhanced(true)
-      if (res.enhanced_pawpularity_score) {
-        setSimPawpularity(Math.round(res.enhanced_pawpularity_score))
-        runCounterfactualScore({ simPawpularity: Math.round(res.enhanced_pawpularity_score) })
+      if (res.enhanced_pawpularity_score != null) {
+        const enhPaw = Math.round(res.enhanced_pawpularity_score)
+        setSimPawpularity(enhPaw)
+        await runCounterfactualScore({
+          photoResult: res,
+          showEnhanced: true,
+          includeVisionOverrides: true,
+          simPawpularity: enhPaw,
+        })
       }
     } catch (err) {
       setPhotoError(err.message)
@@ -246,8 +285,8 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
         top_needs: (liveScore?.counterfactual?.recommendations || []).map((r) => r.label),
         draft_text: descriptionDraft,
         language: 'both',
+        provider: useByok ? byokProvider : null,
         api_key: useByok ? byokKey : null,
-        base_url: useByok ? byokBaseUrl : null,
         model: useByok ? byokModel : null,
       })
       setCopyResult(res)
@@ -272,7 +311,7 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
         stateName: p.state_name,
         ageMonths: p.age,
         riskPct: Math.round((liveScore?.prob_long_stay ?? p.prob_long_stay) * 100),
-        upliftPct: Math.round((cf?.risk_delta ?? p.modifiable_uplift_potential) * 100),
+        upliftPct: Math.round(Math.max(0, cf?.risk_delta ?? p.modifiable_uplift_potential) * 100),
         monthlyRm: liveScore?.est_monthly_care_rm ?? p.est_monthly_care_rm,
         imageUrl: showEnhanced && photoResult?.enhanced_image_base64 ? photoResult.enhanced_image_base64 : photoPreviewUrl,
         lang: cardLang,
@@ -294,6 +333,7 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
   const cf = liveScore?.counterfactual
   const shapList = liveScore?.shap_contributions || []
   const maxAbsShap = Math.max(0.25, ...shapList.map((s) => Math.abs(s.shap_value || 0)))
+  const signedChangePts = cf ? Number(cf.signed_change_pts) : 0
 
   return (
     <div className="space-y-6">
@@ -347,7 +387,6 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
           ))}
         </div>
       ) : pet ? (
-        /* 3-Column Editorial Workbench (stacks cleanly on mobile) */
         <div className="grid gap-5 lg:grid-cols-12 items-start">
           {/* COLUMN 1: Pet Profile, Photo Uploader & Caption Editor */}
           <div className="editorial-card p-5 space-y-5 lg:col-span-4">
@@ -358,12 +397,19 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
                   {pet.breed_name} · {pet.type_name} · {pet.age} months · {pet.state_name}
                 </p>
               </div>
-              <span className="rounded-full bg-subtle px-2.5 py-1 font-mono text-[11px] font-semibold text-ink-secondary">
-                ID {pet.pet_id}
-              </span>
+              <div className="text-right shrink-0 space-y-1">
+                <span className="block rounded-full bg-subtle px-2.5 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary">
+                  ID {pet.pet_id}
+                </span>
+                <span
+                  className="block font-mono text-[10px] text-ink-secondary"
+                  title="Precomputed 5-Fold Out-Of-Fold Risk from shelter_catalog.parquet"
+                >
+                  Catalog OOF: {(pet.prob_long_stay * 100).toFixed(1)}%
+                </span>
+              </div>
             </div>
 
-            {/* Drag / Drop Upload Zone */}
             <div
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
@@ -424,7 +470,7 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
               </div>
             </div>
 
-            {/* Listing Description + Optional BYOK Polish */}
+            {/* Listing Description + Allowlisted BYOK Polish */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-bold text-ink">Listing Story &amp; Adoption CTA</label>
@@ -478,7 +524,6 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
               )}
             </div>
 
-            {/* Image Preview & Before/After Toggle */}
             <div className="relative overflow-hidden rounded-2xl border border-hairline bg-subtle aspect-[4/3]">
               <img
                 src={
@@ -522,7 +567,6 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
               )}
             </div>
 
-            {/* One-Click Auto-Enhance CTA */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -538,12 +582,10 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
             {!pet.has_image && !uploadedFile && (
               <div className="rounded-xl border border-watch/30 bg-watch/10 p-3 text-xs text-ink">
                 <strong className="text-watch">0 Shelter Photos Found:</strong> Upload any pet photo on the left to test
-                live Photo Clinic diagnostics, or inspect how adding 4–6 photos cuts long-stay risk in the counterfactual
-                panel.
+                live Photo Clinic diagnostics, or simulate adding photos in the isolated counterfactual panel.
               </div>
             )}
 
-            {/* Enhancement Notes */}
             {photoResult?.enhancement_notes?.length > 0 && (
               <div className="rounded-xl border border-forest/25 bg-forest/10 p-3 space-y-1">
                 <div className="text-xs font-bold text-forest">
@@ -563,14 +605,13 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
               </div>
             )}
 
-            {/* 12 ML Diagnostic Badges */}
             {photoResult?.diagnostics && (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between text-xs font-bold text-ink">
                   <span>12 Photo Diagnostics</span>
                   <span className="font-mono text-[11px] font-normal text-ink-secondary">
-                    Sharpness {Math.round(photoResult.cv_metrics?.sharpness_laplacian || 0)} · Light{' '}
-                    {Math.round(photoResult.cv_metrics?.brightness_mean || 0)}
+                    Sharp {Number((showEnhanced && photoResult.enhanced_cv_metrics ? photoResult.enhanced_cv_metrics : photoResult.cv_metrics)?.photo_cv_sharpness || 0).toFixed(2)} · Light{' '}
+                    {Number((showEnhanced && photoResult.enhanced_cv_metrics ? photoResult.enhanced_cv_metrics : photoResult.cv_metrics)?.photo_cv_brightness || 0).toFixed(2)}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -585,11 +626,7 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
                         ? 'border-watch/30 bg-watch/10 text-watch'
                         : 'border-urgent/30 bg-urgent/10 text-urgent'
                     return (
-                      <div
-                        key={d.name}
-                        title={d.tip}
-                        className={`rounded-xl border px-2.5 py-2 text-xs ${pillCls}`}
-                      >
+                      <div key={d.name} title={d.tip} className={`rounded-xl border px-2.5 py-2 text-xs ${pillCls}`}>
                         <div className="flex items-center justify-between font-semibold">
                           <span className="truncate">{d.name}</span>
                           <span className="font-mono tabular-nums">{Math.round(d.probability * 100)}%</span>
@@ -603,48 +640,85 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
             )}
           </div>
 
-          {/* COLUMN 3: TreeSHAP Waterfall + Constrained Counterfactual Sliders + Share Card */}
+          {/* COLUMN 3: Single Live Baseline Counterfactuals + TreeSHAP + Share Card */}
           <div className="space-y-5 lg:col-span-4">
-            {/* Risk Before -> After Card */}
             <div className="editorial-card p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="font-serif text-lg font-bold text-ink">Constrained Counterfactual Uplift</h2>
                 <span className="rounded-full bg-subtle px-2.5 py-0.5 font-mono text-[11px] text-ink-secondary tabular-nums">
-                  {liveScore?.latency_ms ?? 0.5} ms
+                  {liveScore?.latency_ms != null ? `${liveScore.latency_ms} ms` : 'Measuring...'}
                 </span>
               </div>
 
               <div className="grid grid-cols-3 gap-2.5 text-center">
                 <div className="rounded-xl border border-hairline bg-canvas p-2.5">
-                  <div className="text-[10px] font-semibold uppercase text-ink-secondary">Current Risk</div>
-                  <div className="mt-1 font-mono text-xl font-bold text-urgent tabular-nums">
-                    {Math.round((cf?.baseline_prob ?? pet.prob_long_stay) * 100)}%
-                  </div>
-                </div>
-                <div className="rounded-xl border border-forest/30 bg-forest/10 p-2.5">
-                  <div className="text-[10px] font-semibold uppercase text-forest">After Fixes</div>
-                  <div className="mt-1 font-mono text-xl font-bold text-forest tabular-nums">
-                    {Math.round((cf?.simulated_prob ?? pet.prob_long_stay) * 100)}%
+                  <div className="text-[10px] font-semibold uppercase text-ink-secondary">Live Baseline</div>
+                  <div className="mt-1 font-mono text-xl font-bold text-ink tabular-nums">
+                    {cf ? `${(cf.baseline_prob * 100).toFixed(1)}%` : '—'}
                   </div>
                 </div>
                 <div className="rounded-xl border border-hairline bg-subtle p-2.5">
-                  <div className="text-[10px] font-semibold uppercase text-ink-secondary">Risk Drop</div>
-                  <div className="mt-1 font-mono text-xl font-bold text-forest tabular-nums">
-                    -{Math.round(Math.max(0, cf?.risk_delta ?? 0) * 100)} pts
+                  <div className="text-[10px] font-semibold uppercase text-ink-secondary">Simulated</div>
+                  <div className="mt-1 font-mono text-xl font-bold text-ink tabular-nums">
+                    {cf ? `${(cf.simulated_prob * 100).toFixed(1)}%` : '—'}
+                  </div>
+                </div>
+                <div
+                  className={`rounded-xl border p-2.5 ${
+                    signedChangePts < -0.05
+                      ? 'border-forest/30 bg-forest/10'
+                      : signedChangePts > 0.05
+                      ? 'border-urgent/30 bg-urgent/10'
+                      : 'border-hairline bg-canvas'
+                  }`}
+                >
+                  <div className="text-[10px] font-semibold uppercase text-ink-secondary">Signed Change</div>
+                  <div
+                    className={`mt-1 font-mono text-xl font-bold tabular-nums ${
+                      signedChangePts < -0.05
+                        ? 'text-forest'
+                        : signedChangePts > 0.05
+                        ? 'text-urgent'
+                        : 'text-ink-secondary'
+                    }`}
+                  >
+                    {signedChangePts > 0 ? `+${signedChangePts.toFixed(1)}` : signedChangePts.toFixed(1)} pts
                   </div>
                 </div>
               </div>
 
-              {/* Modifiable Sliders */}
+              {/* Isolated Modifiable Sliders */}
               <div className="space-y-3 border-t border-hairline pt-3">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
-                  <Sliders className="h-3.5 w-3.5 text-terracotta" />
-                  <span>Modifiable Listing Levers (Live API Simulation)</span>
+                <div className="flex items-center justify-between text-xs font-bold text-ink">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sliders className="h-3.5 w-3.5 text-terracotta" />
+                    <span>Isolated Modifiable Levers</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const optPhotos = Math.max(pet.photo_amt, 6)
+                      const optPaw = Math.max(Math.round(photoResult?.pawpularity_score ?? pet.pawpularity_score ?? 40), 68)
+                      setSimPhotoAmt(optPhotos)
+                      setSimPawpularity(optPaw)
+                      setSimStoryCta(true)
+                      setSimResolveMed(true)
+                      runCounterfactualScore({
+                        simPhotoAmt: optPhotos,
+                        simPawpularity: optPaw,
+                        simStoryCta: true,
+                        simResolveMed: true,
+                      })
+                    }}
+                    className="text-[11px] font-semibold text-forest hover:underline"
+                  >
+                    Apply Recommended Fixes
+                  </button>
                 </div>
 
                 <div>
                   <div className="flex justify-between text-xs mb-1">
-                    <span className="text-ink-secondary">Target Photo Count (currently {pet.photo_amt})</span>
+                    <span className="text-ink-secondary">Target Photo Count (baseline {pet.photo_amt})</span>
                     <span className="font-mono font-bold text-ink">{simPhotoAmt} photos</span>
                   </div>
                   <input
@@ -665,20 +739,23 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
                 <div>
                   <div className="flex justify-between text-xs mb-1">
                     <span className="text-ink-secondary">Lead Photo Pawpularity Quality</span>
-                    <span className="font-mono font-bold text-ink">{simPawpularity} / 100</span>
+                    <span className="font-mono font-bold text-ink">
+                      {simPhotoAmt > 0 ? `${simPawpularity} / 100` : 'N/A (0 photos)'}
+                    </span>
                   </div>
                   <input
                     type="range"
                     min="20"
                     max="95"
                     step="1"
+                    disabled={simPhotoAmt <= 0}
                     value={simPawpularity}
                     onChange={(e) => {
                       const v = Number(e.target.value)
                       setSimPawpularity(v)
                       runCounterfactualScore({ simPawpularity: v })
                     }}
-                    className="w-full"
+                    className="w-full disabled:opacity-40"
                   />
                 </div>
 
@@ -713,7 +790,7 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
                       }}
                       className="rounded accent-forest"
                     />
-                    <span>Add complete EN/BM personality story &amp; WhatsApp CTA</span>
+                    <span>Simulate complete EN/BM personality story &amp; WhatsApp CTA</span>
                   </label>
                   <label className="flex items-center gap-2 rounded-xl border border-hairline bg-canvas px-3 py-2 text-xs cursor-pointer">
                     <input
@@ -725,12 +802,11 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
                       }}
                       className="rounded accent-forest"
                     />
-                    <span>Resolve &ldquo;Not Sure&rdquo; vet fields via RM 25 checkup</span>
+                    <span>Simulate confirming &ldquo;Not Sure&rdquo; vet fields</span>
                   </label>
                 </div>
               </div>
 
-              {/* Simpson's Paradox Guard Notice */}
               <div className="rounded-xl border border-hairline bg-subtle/70 p-3 text-[11px] leading-relaxed text-ink-secondary">
                 <div className="mb-1 flex items-center gap-1.5 font-bold text-ink">
                   <Info className="h-3.5 w-3.5 text-terracotta" />
@@ -861,15 +937,15 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
         </div>
       ) : null}
 
-      {/* Optional BYOK LLM Copy Polish Modal */}
+      {/* Strictly Allowlisted BYOK LLM Copy Polish Modal (SSRF-Proof — P0-1) */}
       {byokOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-sm">
           <div className="editorial-card w-full max-w-lg p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-serif text-xl font-bold text-ink">Bilingual Copy Polish ($0 Default / Optional BYOK)</h3>
+                <h3 className="font-serif text-xl font-bold text-ink">Bilingual Copy Polish ($0 Default / Allowlisted BYOK)</h3>
                 <p className="text-xs text-ink-secondary">
-                  Core ML scoring never requires an LLM. Generate free ML-grounded EN/BM copy, or optionally pass your own key.
+                  Core ML scoring never requires an LLM. Generate free ML-grounded EN/BM copy, or choose an allowlisted HTTPS provider.
                 </p>
               </div>
               <button
@@ -884,7 +960,7 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
             <div className="rounded-xl border border-forest/25 bg-forest/10 p-3.5 flex items-center justify-between gap-3">
               <div className="text-xs text-ink">
                 <strong className="text-forest">Zero-Cost Local ML Template ($0.00):</strong> Uses live risk &amp;
-                milestone signals with no external API calls.
+                milestone signals with zero external network calls.
               </div>
               <button
                 type="button"
@@ -898,31 +974,40 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
 
             <div className="border-t border-hairline pt-3 space-y-3">
               <div className="text-xs font-bold uppercase tracking-wide text-ink-secondary">
-                Optional Bring-Your-Own-Key (Never Stored or Logged)
+                Optional Bring-Your-Own-Key (Fixed HTTPS Provider Allowlist · Key Never Saved)
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <select
+                  value={byokProvider}
+                  onChange={(e) => {
+                    const nextId = e.target.value
+                    setByokProvider(nextId)
+                    const found = BYOK_PROVIDERS.find((x) => x.id === nextId)
+                    if (found) setByokModel(found.defaultModel)
+                  }}
+                  className="rounded-xl border border-hairline bg-canvas px-3 py-2 text-xs text-ink"
+                >
+                  {BYOK_PROVIDERS.map((pr) => (
+                    <option key={pr.id} value={pr.id}>
+                      {pr.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={byokModel}
+                  onChange={(e) => setByokModel(e.target.value)}
+                  placeholder="Model name"
+                  className="rounded-xl border border-hairline bg-canvas px-3 py-2 text-xs text-ink"
+                />
               </div>
               <input
                 type="password"
                 value={byokKey}
                 onChange={(e) => setByokKey(e.target.value)}
-                placeholder="sk-... (optional OpenAI-compatible API key)"
+                placeholder="Paste your provider API key (sent directly over HTTPS, never stored)"
                 className="w-full rounded-xl border border-hairline bg-canvas px-3 py-2 text-xs text-ink"
               />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={byokBaseUrl}
-                  onChange={(e) => setByokBaseUrl(e.target.value)}
-                  placeholder="Base URL"
-                  className="rounded-xl border border-hairline bg-canvas px-3 py-2 text-xs text-ink"
-                />
-                <input
-                  type="text"
-                  value={byokModel}
-                  onChange={(e) => setByokModel(e.target.value)}
-                  placeholder="Model (e.g. gpt-4o-mini)"
-                  className="rounded-xl border border-hairline bg-canvas px-3 py-2 text-xs text-ink"
-                />
-              </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setByokOpen(false)} className="btn-secondary text-xs">
                   Cancel
@@ -933,7 +1018,7 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
                   onClick={() => handlePolishCopy(true)}
                   className="btn-primary text-xs"
                 >
-                  {polishing ? 'Polishing...' : 'Polish with BYOK'}
+                  {polishing ? 'Polishing...' : 'Polish with Allowlisted Provider'}
                 </button>
               </div>
             </div>

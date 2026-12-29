@@ -1,10 +1,10 @@
 /**
- * FurFund Studio REST API client (same-origin with FastAPI backend).
+ * FurFund Studio REST API client (same-origin with FastAPI backend, strict 10s SLA timeout).
  */
 
 async function requestJson(url, options = {}) {
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 12000)
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 10000)
   try {
     const res = await fetch(url, {
       ...options,
@@ -56,20 +56,24 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      timeoutMs: 10000,
     })
   },
-  scorePhoto({ file = null, samplePetId = null, autoEnhance = false }) {
+  scorePhoto({ file = null, samplePetId = null, excludePetId = null, autoEnhance = false }) {
     const fd = new FormData()
     if (file) {
       fd.append('file', file)
     } else if (samplePetId) {
       fd.append('sample_pet_id', samplePetId)
     }
+    if (excludePetId) {
+      fd.append('exclude_pet_id', excludePetId)
+    }
     fd.append('auto_enhance', autoEnhance ? 'true' : 'false')
     return requestJson('/api/score/photo', {
       method: 'POST',
       body: fd,
-      timeoutMs: 12000,
+      timeoutMs: 10000,
     })
   },
   polishCopy(payload) {
@@ -77,7 +81,7 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-      timeoutMs: 12000,
+      timeoutMs: 10000,
     })
   },
   getCampaigns(limit = 30) {
@@ -88,6 +92,7 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      timeoutMs: 10000,
     })
   },
   getEconomics() {

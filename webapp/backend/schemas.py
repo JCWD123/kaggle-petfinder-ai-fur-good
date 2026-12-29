@@ -1,4 +1,4 @@
-"""Pydantic v2 API schemas matching MODEL_CONTRACT.md."""
+"""Pydantic v2 API schemas matching MODEL_CONTRACT.md and Red-Team security hardening."""
 
 from __future__ import annotations
 
@@ -7,15 +7,18 @@ from pydantic import BaseModel, Field, ConfigDict
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok", "degraded"]
+    status: Literal["ok", "degraded", "degraded_unready"]
     model_loaded: bool
     mode: Literal["live_ml", "demo_fallback"]
+    all_gates_pass: bool | None = None
+    require_live_ml: bool = False
     catalog_count: int
     bundle_mb: float
     uptime_s: float
     sqlite_wal: bool
     artifacts_dir: str
     data_dir_available: bool
+    reason: str | None = None
 
 
 class ShapFactor(BaseModel):
@@ -31,8 +34,8 @@ class MilestoneItem(BaseModel):
     label: str
     label_bm: str
     amount_rm: float
+    care_scope: str
     description: str
-    risk_reduction_pct: float
     funded_rm: float = 0.0
     is_funded: bool = False
 
@@ -58,10 +61,13 @@ class PetCard(BaseModel):
     type_name: str
     age: int
     breed1: int
+    breed2: int = 0
     breed_name: str
     gender: int
     gender_name: str
     color1: int
+    color2: int = 0
+    color3: int = 0
     color_name: str
     maturity_size: int
     fur_length: int
@@ -75,6 +81,7 @@ class PetCard(BaseModel):
     state: int
     state_name: str
     photo_amt: int
+    video_amt: int = 0
     description: str
     image_url: str
     has_image: bool
@@ -83,6 +90,7 @@ class PetCard(BaseModel):
     expected_stay_days: float
     est_monthly_care_rm: float
     funding_priority_score: float
+    risk_per_100rm: float = 0.0
     pawpularity_score: float | None = None
     modifiable_uplift_potential: float
     urgency_tier: Literal["urgent", "watch", "healthy"]
@@ -106,7 +114,7 @@ class CounterfactualRecommendation(BaseModel):
     label: str
     current_value: Any
     target_value: Any
-    estimated_risk_drop: float
+    estimated_risk_delta: float
     action_tip: str
 
 
@@ -114,6 +122,7 @@ class CounterfactualResult(BaseModel):
     baseline_prob: float
     simulated_prob: float
     risk_delta: float
+    signed_change_pts: float
     relative_drop_pct: float
     immutable_locked: list[str]
     modifiable_changes: dict[str, Any]
@@ -124,7 +133,7 @@ class CounterfactualResult(BaseModel):
 class PetDetailResponse(BaseModel):
     mode: Literal["live_ml", "demo_fallback"]
     pet: PetCard
-    photo_diagnostics: dict[str, float]
+    photo_diagnostics: dict[str, float | None]
     shap_base_value: float
     shap_contributions: list[ShapFactor]
     counterfactual: CounterfactualResult
@@ -135,30 +144,32 @@ class PetDetailResponse(BaseModel):
 class ScorePetRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    # When pet_id is supplied, backend hydrates ALL 87 features from shelter_catalog.parquet
+    # and applies only explicitly non-None overrides below (P0-4).
     pet_id: str | None = None
-    name: str = "Shelter Pet"
+    name: str | None = None
     # Immutable biological / clinical traits
-    type: int = Field(default=1, ge=1, le=2)
-    age: int = Field(default=18, ge=0, le=300)
-    breed1: int = 307
-    breed2: int = 0
-    gender: int = Field(default=1, ge=1, le=3)
-    color1: int = 1
-    color2: int = 0
-    color3: int = 0
-    maturity_size: int = Field(default=2, ge=1, le=4)
-    fur_length: int = Field(default=1, ge=1, le=3)
-    vaccinated: int = Field(default=3, ge=1, le=3)
-    dewormed: int = Field(default=3, ge=1, le=3)
-    sterilized: int = Field(default=3, ge=1, le=3)
-    health: int = Field(default=1, ge=1, le=3)
-    quantity: int = Field(default=1, ge=1, le=20)
-    state: int = 41326
-    # Modifiable listing factors
-    fee: float = Field(default=0.0, ge=0.0, le=5000.0)
-    photo_amt: int = Field(default=1, ge=0, le=30)
-    video_amt: int = Field(default=0, ge=0, le=10)
-    description: str = ""
+    type: int | None = Field(default=None, ge=1, le=2)
+    age: int | None = Field(default=None, ge=0, le=300)
+    breed1: int | None = None
+    breed2: int | None = None
+    gender: int | None = Field(default=None, ge=1, le=3)
+    color1: int | None = None
+    color2: int | None = None
+    color3: int | None = None
+    maturity_size: int | None = Field(default=None, ge=1, le=4)
+    fur_length: int | None = Field(default=None, ge=1, le=3)
+    vaccinated: int | None = Field(default=None, ge=1, le=3)
+    dewormed: int | None = Field(default=None, ge=1, le=3)
+    sterilized: int | None = Field(default=None, ge=1, le=3)
+    health: int | None = Field(default=None, ge=1, le=3)
+    quantity: int | None = Field(default=None, ge=1, le=20)
+    state: int | None = None
+    # Modifiable listing factors (canonical units)
+    fee: float | None = Field(default=None, ge=0.0, le=5000.0)
+    photo_amt: int | None = Field(default=None, ge=0, le=30)
+    video_amt: int | None = Field(default=None, ge=0, le=10)
+    description: str | None = None
     sent_score: float | None = None
     sent_magnitude: float | None = None
     sent_n_sentences: float | None = None
@@ -175,17 +186,18 @@ class ScorePetRequest(BaseModel):
     photo_occlusion_prob: float | None = Field(default=None, ge=0.0, le=1.0)
     photo_info_prob: float | None = Field(default=None, ge=0.0, le=1.0)
     photo_blur_prob: float | None = Field(default=None, ge=0.0, le=1.0)
-    photo_cv_sharpness: float | None = Field(default=None, ge=0.0, le=50000.0)
-    photo_cv_brightness: float | None = Field(default=None, ge=0.0, le=255.0)
-    photo_cv_contrast: float | None = Field(default=None, ge=0.0, le=255.0)
-    photo_cv_saturation: float | None = Field(default=None, ge=0.0, le=255.0)
+    # Canonical OpenCV units matching src/ml/vision_preprocess.py
+    photo_cv_sharpness: float | None = Field(default=None, ge=0.0, le=20.0)
+    photo_cv_brightness: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_cv_contrast: float | None = Field(default=None, ge=0.0, le=1.0)
+    photo_cv_saturation: float | None = Field(default=None, ge=0.0, le=1.0)
     photo_cv_aspect_ratio: float | None = Field(default=None, ge=0.05, le=20.0)
     photo_cv_edge_density: float | None = Field(default=None, ge=0.0, le=1.0)
-    # Optional counterfactual override values (strictly modifiable only!)
+    # Strict isolated counterfactual levers (None = leave lever untouched; no cross-lever mutation!)
     sim_photo_amt: int | None = Field(default=None, ge=0, le=30)
     sim_pawpularity_score: float | None = Field(default=None, ge=0.0, le=100.0)
-    sim_resolve_unknown_medical: bool = False
-    sim_add_story_and_cta: bool = False
+    sim_resolve_unknown_medical: bool | None = None
+    sim_add_story_and_cta: bool | None = None
     sim_fee: float | None = Field(default=None, ge=0.0, le=5000.0)
     care_cost_multiplier: float = Field(default=1.0, ge=0.5, le=3.0)
 
@@ -232,14 +244,22 @@ class ScorePhotoResponse(BaseModel):
     pawpularity_score: float
     diagnostics: list[PhotoDiagnosticItem]
     diagnostics_map: dict[str, float]
+    diagnostics_features: dict[str, float] = Field(default_factory=dict)
     cv_metrics: dict[str, float]
     auto_enhanced: bool = False
     enhanced_pawpularity_score: float | None = None
     pawpularity_delta: float | None = None
     enhanced_diagnostics: list[PhotoDiagnosticItem] | None = None
+    enhanced_diagnostics_features: dict[str, float] | None = None
+    enhanced_cv_metrics: dict[str, float] | None = None
     enhanced_image_base64: str | None = None
     enhancement_notes: list[str] = Field(default_factory=list)
     shelter_twins: list[ShelterTwinMatch] = Field(default_factory=list)
+
+
+class PledgeAllocation(BaseModel):
+    pet_id: str
+    amount_rm: float = Field(gt=0.0, le=50000.0)
 
 
 class PledgeCreateRequest(BaseModel):
@@ -254,6 +274,7 @@ class PledgeCreateRequest(BaseModel):
     pledge_type: Literal["milestone", "glow_up", "campaign_bundle"] = "milestone"
     note: str = Field(default="", max_length=280)
     bundled_pet_ids: list[str] = Field(default_factory=list)
+    allocations: list[PledgeAllocation] = Field(default_factory=list)
 
 
 class ImpactReceipt(BaseModel):
@@ -266,7 +287,7 @@ class ImpactReceipt(BaseModel):
     amount_rm: float
     donor_name: str
     pledge_type: str
-    estimated_risk_reduction_pct: float
+    allocations: list[dict[str, Any]] = Field(default_factory=list)
     pet_total_funded_rm: float
     pet_goal_rm: float
     verified_storage: Literal["sqlite_wal"] = "sqlite_wal"
@@ -288,6 +309,9 @@ class CampaignsResponse(BaseModel):
 
 
 class CopyPolishRequest(BaseModel):
+    # Extra fields forbidden so arbitrary URLs (base_url / api_base_url) fail with 422 (P0-1)
+    model_config = ConfigDict(extra="forbid")
+
     pet_name: str = "Shelter Pet"
     type_name: str = "Dog"
     breed_name: str = "Mixed Breed"
@@ -297,14 +321,15 @@ class CopyPolishRequest(BaseModel):
     top_needs: list[str] = Field(default_factory=list)
     draft_text: str = ""
     language: Literal["en", "bm", "both"] = "both"
-    # Strictly optional BYOK fields — never persisted or logged
+    # Strictly allowlisted BYOK provider enum — zero client-controlled URLs!
+    provider: Literal["openai", "openrouter", "groq", "deepseek", "gemini_openai"] | None = None
     api_key: str | None = None
-    base_url: str | None = None
-    model: str | None = None
+    model: str | None = Field(default=None, max_length=80)
 
 
 class CopyPolishResponse(BaseModel):
     source: Literal["deterministic_ml_template", "byok_llm"]
+    provider: str | None = None
     headline_en: str
     caption_en: str
     headline_bm: str
@@ -316,7 +341,8 @@ class CopyPolishResponse(BaseModel):
 
 class EconomicsMetricsResponse(BaseModel):
     mode: Literal["live_ml", "demo_fallback"]
-    latency_ms: dict[str, float]
+    live_ml_failure_reason: str | None = None
+    latency_ms: dict[str, float | int | None]
     rss_memory_mb: float
     bundle_mb: float
     catalog_count: int

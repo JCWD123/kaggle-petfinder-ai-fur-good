@@ -1,7 +1,8 @@
-"""FurFund Studio — Lean Single-Process FastAPI Backend + SPA Host."""
+"""FurFund Studio — Hardened Single-Process FastAPI Backend + SPA Host."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -14,21 +15,26 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import (
+    ALLOWED_BYOK_PROVIDERS,
     DEFAULT_ARTIFACTS_DIR,
     DEFAULT_DATA_DIR,
     DEFAULT_DB_PATH,
     DEFAULT_FRONTEND_DIST,
+    DEFAULT_REQUIRE_LIVE_ML,
+    INFERENCE_TIMEOUT_SECONDS,
+    MAX_CONCURRENT_SCORES,
     MAX_UPLOAD_BYTES,
     STANDARD_MILESTONES,
 )
 from .db import FurFundDB
 from .image_utils import (
+    UnsupportedImageFormatError,
     load_resized_jpeg,
     make_placeholder_svg,
     resolve_pet_image_path,
     validate_pet_id,
 )
-from .ml_engine import FurFundMLEngine
+from .ml_engine import ALL_VISION_COLS, FurFundMLEngine
 from .schemas import (
     CampaignsResponse,
     CopyPolishRequest,
@@ -56,7 +62,7 @@ def _deterministic_bilingual_copy(req: CopyPolishRequest) -> CopyPolishResponse:
     caption_en = (
         f"Meet {req.pet_name}, a {age_str} {req.breed_name} ({req.type_name.lower()}) currently cared for in {req.state_name}. "
         f"Our FurFund triage model flags a {risk_pct}% risk of a long 100+ day shelter stay unless we boost visibility and vet care. "
-        f"Every itemized micro-gift (starting from RM 25) directly covers {needs} with a transparent impact receipt."
+        f"Every itemized micro-gift (starting from RM 25) directly covers {needs} with a transparent receipt."
     )
     headline_bm = f"Bantu {req.pet_name} Ditemui — {req.breed_name} Menanti di {req.state_name}"
     caption_bm = (
@@ -67,6 +73,7 @@ def _deterministic_bilingual_copy(req: CopyPolishRequest) -> CopyPolishResponse:
     cta_line = f"Sponsor RM 25 or share {req.pet_name}'s PetFinder.my profile today · Taja RM 25 atau kongsi hari ini."
     return CopyPolishResponse(
         source="deterministic_ml_template",
+        provider=None,
         headline_en=headline_en,
         caption_en=caption_en,
         headline_bm=headline_bm,
@@ -83,15 +90,17 @@ def create_app(
     data_dir: Path | None = None,
     db_path: Path | None = None,
     frontend_dist: Path | None = None,
+    require_live_ml: bool | None = None,
 ) -> FastAPI:
     art_dir = Path(artifacts_dir) if artifacts_dir is not None else DEFAULT_ARTIFACTS_DIR
     dat_dir = Path(data_dir) if data_dir is not None else DEFAULT_DATA_DIR
     sql_path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
     dist_dir = Path(frontend_dist) if frontend_dist is not None else DEFAULT_FRONTEND_DIST
+    req_live = DEFAULT_REQUIRE_LIVE_ML if require_live_ml is None else bool(require_live_ml)
 
     app = FastAPI(
         title="FurFund Studio API",
-        version="1.0.0",
+        version="1.1.0",
         description="CPU-first ML fundraising, triage, photo clinic, and micro-sponsorship studio for PetFinder.my shelters.",
     )
 
@@ -105,27 +114,50 @@ def create_app(
 
     db = FurFundDB(sql_path)
     engine = FurFundMLEngine(art_dir, dat_dir)
+    score_semaphore = asyncio.Semaphore(MAX_CONCURRENT_SCORES)
+
     app.state.db = db
     app.state.engine = engine
     app.state.data_dir = dat_dir
     app.state.frontend_dist = dist_dir
+    app.state.require_live_ml = req_live
+    app.state.score_semaphore = score_semaphore
+
+    async def _run_bounded(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        """Execute synchronous CPU ML work off the event loop with bounded concurrency & 10s SLA (P1-4)."""
+        try:
+            async with score_semaphore:
+                return await asyncio.wait_for(
+                    asyncio.to_thread(fn, *args, **kwargs),
+                    timeout=INFERENCE_TIMEOUT_SECONDS,
+                )
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Inference exceeded the {int(INFERENCE_TIMEOUT_SECONDS)}s deadline. Please retry.",
+            ) from exc
 
     # ------------------------------------------------------------------
-    # Health & Telemetry
+    # Health & Telemetry (Fail-Closed Production Readiness — P0-3)
     # ------------------------------------------------------------------
     @app.get("/health", response_model=HealthResponse)
-    def health() -> HealthResponse:
-        return HealthResponse(
-            status="ok",
+    def health() -> Response:
+        unready = req_live and (engine.mode != "live_ml" or engine.all_gates_pass is not True)
+        payload = HealthResponse(
+            status="degraded_unready" if unready else "ok",
             model_loaded=engine.model_loaded,
             mode=engine.mode,  # type: ignore[arg-type]
+            all_gates_pass=engine.all_gates_pass,
+            require_live_ml=req_live,
             catalog_count=len(engine.catalog_df),
             bundle_mb=engine.bundle_mb,
             uptime_s=round(time.monotonic() - engine.start_time, 1),
             sqlite_wal=db.wal_enabled,
             artifacts_dir=str(engine.artifacts_dir),
             data_dir_available=dat_dir.exists(),
+            reason=engine.live_ml_failure_reason if unready else None,
         )
+        return JSONResponse(status_code=503 if unready else 200, content=payload.model_dump())
 
     @app.get("/api/metrics/economics", response_model=EconomicsMetricsResponse)
     def metrics_economics() -> EconomicsMetricsResponse:
@@ -166,7 +198,7 @@ def create_app(
         return PetListResponse(**res)
 
     @app.get("/api/catalog/pets/{pet_id}", response_model=PetDetailResponse)
-    def catalog_pet_detail(
+    async def catalog_pet_detail(
         pet_id: str,
         care_multiplier: float = Query(default=1.0, ge=0.5, le=3.0),
     ) -> PetDetailResponse:
@@ -182,48 +214,10 @@ def create_app(
         funded_map = db.get_pet_funding_map()
         pet_card = engine._row_to_pet_card(row, funded_map=funded_map, care_multiplier=care_multiplier)
 
-        def _opt_float(val: Any) -> float | None:
-            if val is None:
-                return None
-            try:
-                f = float(val)
-                return None if f != f else f
-            except (TypeError, ValueError):
-                return None
-
-        score_res = engine.score_pet(
-            {
-                "name": pet_card["name"],
-                "type": pet_card["type"],
-                "age": pet_card["age"],
-                "breed1": pet_card["breed1"],
-                "breed2": int(row.get("Breed2", 0) or 0),
-                "gender": pet_card["gender"],
-                "color1": pet_card["color1"],
-                "color2": int(row.get("Color2", 0) or 0),
-                "color3": int(row.get("Color3", 0) or 0),
-                "maturity_size": pet_card["maturity_size"],
-                "fur_length": pet_card["fur_length"],
-                "vaccinated": pet_card["vaccinated"],
-                "dewormed": pet_card["dewormed"],
-                "sterilized": pet_card["sterilized"],
-                "health": pet_card["health"],
-                "quantity": pet_card["quantity"],
-                "state": pet_card["state"],
-                "fee": pet_card["fee"],
-                "photo_amt": pet_card["photo_amt"],
-                "video_amt": int(row.get("VideoAmt", 0) or 0),
-                "description": pet_card["description"],
-                "pawpularity_score": pet_card["pawpularity_score"],
-                "photo_blur_prob": _opt_float(row.get("photo_blur_prob")),
-                "photo_occlusion_prob": _opt_float(row.get("photo_occlusion_prob")),
-                "photo_eyes_prob": _opt_float(row.get("photo_eyes_prob")),
-                "photo_face_prob": _opt_float(row.get("photo_face_prob")),
-                "photo_near_prob": _opt_float(row.get("photo_near_prob")),
-                "photo_cv_sharpness": _opt_float(row.get("photo_cv_sharpness")),
-                "photo_cv_brightness": _opt_float(row.get("photo_cv_brightness")),
-                "care_cost_multiplier": care_multiplier,
-            }
+        # Hydrate all 87 features directly from catalog row by pet_id (P0-4)
+        score_res = await _run_bounded(
+            engine.score_pet,
+            {"pet_id": safe_id, "care_cost_multiplier": care_multiplier},
         )
 
         ms_funded, recent_pledges = db.get_pet_milestone_breakdown(safe_id)
@@ -238,15 +232,17 @@ def create_app(
                 }
             )
 
-        photo_diag = {
-            "blur": round(_opt_float(row.get("photo_blur_prob")) or 0.18, 3),
-            "occlusion": round(_opt_float(row.get("photo_occlusion_prob")) or 0.22, 3),
-            "eyes": round(_opt_float(row.get("photo_eyes_prob")) or 0.65, 3),
-            "face": round(_opt_float(row.get("photo_face_prob")) or 0.72, 3),
-            "near": round(_opt_float(row.get("photo_near_prob")) or 0.58, 3),
-            "sharpness": round(_opt_float(row.get("photo_cv_sharpness")) or 5.5, 2),
-            "brightness": round(_opt_float(row.get("photo_cv_brightness")) or 0.47, 3),
-        }
+        def _safe_diag(col: str) -> float | None:
+            v = row.get(col)
+            if v is None:
+                return None
+            try:
+                f = float(v)
+                return None if f != f else round(f, 5)
+            except (TypeError, ValueError):
+                return None
+
+        photo_diag = {col: _safe_diag(col) for col in ALL_VISION_COLS}
 
         return PetDetailResponse(
             mode=engine.mode,  # type: ignore[arg-type]
@@ -264,7 +260,6 @@ def create_app(
         pet_id: str,
         w: int = Query(default=560, ge=120, le=1200),
     ) -> Response:
-        # Strict PetID validation blocks path traversal (../, slashes, encoded dots, etc.)
         try:
             safe_id = validate_pet_id(pet_id)
         except ValueError as exc:
@@ -294,23 +289,35 @@ def create_app(
         )
 
     # ------------------------------------------------------------------
-    # Live ML Scoring Endpoints
+    # Live ML Scoring Endpoints (Off-Loop, Bounded Concurrency, 10s SLA)
     # ------------------------------------------------------------------
     @app.post("/api/score/pet", response_model=ScorePetResponse)
-    def score_pet(req: ScorePetRequest) -> ScorePetResponse:
-        res = engine.score_pet(req.model_dump())
+    async def score_pet(req: ScorePetRequest) -> ScorePetResponse:
+        if req.pet_id:
+            try:
+                validate_pet_id(req.pet_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid pet_id format.") from exc
+        res = await _run_bounded(engine.score_pet, req.model_dump())
         return ScorePetResponse(**res)
 
     @app.post("/api/score/photo", response_model=ScorePhotoResponse)
     async def score_photo(
         file: UploadFile | None = File(default=None),
         sample_pet_id: str | None = Form(default=None),
+        exclude_pet_id: str | None = Form(default=None),
         auto_enhance: bool = Form(default=False),
     ) -> ScorePhotoResponse:
         raw_bytes: bytes | None = None
+        effective_exclude: str | None = None
+
+        if exclude_pet_id:
+            try:
+                effective_exclude = validate_pet_id(exclude_pet_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid exclude_pet_id format.") from exc
 
         if file is not None:
-            # Read in chunks with strict 8 MB hard limit
             chunks: list[bytes] = []
             total = 0
             while True:
@@ -332,6 +339,8 @@ def create_app(
                 safe_id = validate_pet_id(sample_pet_id)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail="Invalid sample_pet_id format.") from exc
+            if effective_exclude is None:
+                effective_exclude = safe_id
             row = engine.pet_lookup.get(safe_id)
             relpath = str(row.get("primary_image_relpath") or "") if row else None
             img_path = resolve_pet_image_path(dat_dir, safe_id, relpath=relpath)
@@ -342,13 +351,20 @@ def create_app(
             raise HTTPException(status_code=400, detail="Provide either an image file upload or sample_pet_id.")
 
         try:
-            res = engine.score_photo(raw_bytes, auto_enhance=auto_enhance)
+            res = await _run_bounded(
+                engine.score_photo,
+                raw_bytes,
+                auto_enhance=auto_enhance,
+                exclude_pet_id=effective_exclude,
+            )
+        except UnsupportedImageFormatError as exc:
+            raise HTTPException(status_code=415, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return ScorePhotoResponse(**res)
 
     # ------------------------------------------------------------------
-    # Optional Strictly BYOK Copy Polish (Zero Key Storage, $0 Default)
+    # Optional Strictly Allowlisted BYOK Copy Polish (SSRF-Proof — P0-1)
     # ------------------------------------------------------------------
     @app.post("/api/copy/polish", response_model=CopyPolishResponse)
     async def copy_polish(req: CopyPolishRequest) -> CopyPolishResponse:
@@ -357,8 +373,16 @@ def create_app(
         if not api_key:
             return fallback
 
-        base_url = (req.base_url or "https://api.openai.com/v1").rstrip("/")
-        model_name = (req.model or "gpt-4o-mini").strip()
+        provider_key = req.provider or "openai"
+        provider_cfg = ALLOWED_BYOK_PROVIDERS.get(provider_key)
+        if not provider_cfg:
+            raise HTTPException(status_code=422, detail="Unsupported BYOK provider.")
+
+        target_url = provider_cfg["url"]
+        if not target_url.startswith("https://"):
+            raise HTTPException(status_code=500, detail="Provider endpoint must use HTTPS.")
+        model_name = (req.model or provider_cfg["default_model"]).strip()
+
         prompt = (
             "Write warm, honest, concise PetFinder.my shelter fundraising copy in both English and Bahasa Melayu. "
             "Return strict JSON with keys: headline_en, caption_en, headline_bm, caption_bm, cta_line.\n"
@@ -368,9 +392,9 @@ def create_app(
             f"Existing draft: {req.draft_text[:400]}"
         )
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=INFERENCE_TIMEOUT_SECONDS, follow_redirects=False) as client:
                 resp = await client.post(
-                    f"{base_url}/chat/completions",
+                    target_url,
                     headers={
                         "Authorization": f"Bearer {api_key}",
                         "Content-Type": "application/json",
@@ -390,24 +414,26 @@ def create_app(
                 parsed = json.loads(content)
                 return CopyPolishResponse(
                     source="byok_llm",
+                    provider=provider_key,
                     headline_en=str(parsed.get("headline_en") or fallback.headline_en),
                     caption_en=str(parsed.get("caption_en") or fallback.caption_en),
                     headline_bm=str(parsed.get("headline_bm") or fallback.headline_bm),
                     caption_bm=str(parsed.get("caption_bm") or fallback.caption_bm),
                     cta_line=str(parsed.get("cta_line") or fallback.cta_line),
                     cost_usd=0.0004,
-                    note="Polished via your BYOK endpoint (key used in memory only, never logged or saved).",
+                    note=f"Polished via allowlisted {provider_cfg['label']} HTTPS endpoint (key used in memory only, never logged or saved).",
                 )
         except Exception:
             return CopyPolishResponse(
                 **{
                     **fallback.model_dump(),
-                    "note": "BYOK endpoint unavailable or timed out within 10s; gracefully fell back to $0 ML-grounded bilingual template.",
+                    "provider": provider_key,
+                    "note": "Allowlisted BYOK endpoint unavailable or timed out within 10s; gracefully fell back to $0 ML-grounded bilingual template.",
                 }
             )
 
     # ------------------------------------------------------------------
-    # SQLite WAL Micro-Sponsorship Campaigns & Pledges
+    # SQLite WAL Micro-Sponsorship Campaigns & Pledges (Atomic Per-Pet Splits — P1-2)
     # ------------------------------------------------------------------
     @app.get("/api/campaigns", response_model=CampaignsResponse)
     def list_campaigns(limit: int = Query(default=30, ge=1, le=100)) -> CampaignsResponse:
@@ -420,20 +446,34 @@ def create_app(
                 validate_pet_id(req.pet_id)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        for pid in req.bundled_pet_ids:
+            try:
+                validate_pet_id(pid)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid bundled_pet_id '{pid}'.") from exc
+        for alloc in req.allocations:
+            try:
+                validate_pet_id(alloc.pet_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid allocation pet_id '{alloc.pet_id}'.") from exc
 
-        receipt = db.record_pledge(
-            pet_id=req.pet_id,
-            pet_name=req.pet_name,
-            rescuer_id=req.rescuer_id,
-            campaign_id=req.campaign_id,
-            milestone_id=req.milestone_id,
-            milestone_label=req.milestone_label,
-            amount_rm=req.amount_rm,
-            donor_name=req.donor_name,
-            pledge_type=req.pledge_type,
-            note=req.note,
-            bundled_pet_ids=req.bundled_pet_ids,
-        )
+        try:
+            receipt = db.record_pledge(
+                pet_id=req.pet_id,
+                pet_name=req.pet_name,
+                rescuer_id=req.rescuer_id,
+                campaign_id=req.campaign_id,
+                milestone_id=req.milestone_id,
+                milestone_label=req.milestone_label,
+                amount_rm=req.amount_rm,
+                donor_name=req.donor_name,
+                pledge_type=req.pledge_type,
+                note=req.note,
+                bundled_pet_ids=req.bundled_pet_ids,
+                allocations=[a.model_dump() for a in req.allocations],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return PledgeResponse(status="recorded", receipt=receipt)  # type: ignore[arg-type]
 
     # ------------------------------------------------------------------

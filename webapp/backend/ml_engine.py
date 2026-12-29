@@ -1,7 +1,8 @@
-"""Unified ML Inference Engine supporting live_ml (LightGBM + ONNX) and honest demo_fallback."""
+"""Unified ML Inference Engine supporting fail-closed live_ml (LightGBM + ONNX) and honest demo_fallback."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -18,10 +19,12 @@ from .config import (
     IMMUTABLE_FEATURES,
     MODIFIABLE_FEATURES,
     PAWPULARITY_DIAGNOSTICS,
+    REQUIRED_MANIFEST_GATES,
+    REQUIRED_RELEASE_FILES,
     SIMPSONS_PARADOX_NOTE,
-    SPEED_CLASS_DAYS,
     STANDARD_MILESTONES,
     estimate_monthly_care_rm,
+    expected_stay_days_for_class,
 )
 from .image_utils import (
     auto_enhance_pet_image,
@@ -29,7 +32,7 @@ from .image_utils import (
     compute_cv_visual_embedding,
     decode_uploaded_image,
     format_diagnostics_list,
-    preprocess_for_onnx,
+    preprocess_bgr_for_onnx,
     resolve_pet_image_path,
 )
 
@@ -97,6 +100,7 @@ VISION_DIAG_COLS = [
     "photo_info_prob",
     "photo_blur_prob",
 ]
+DIAG_COL_BY_NAME = dict(zip(PAWPULARITY_DIAGNOSTICS, VISION_DIAG_COLS))
 VISION_CV_COLS = [
     "photo_cv_sharpness",
     "photo_cv_brightness",
@@ -196,6 +200,12 @@ def _is_nan(v: Any) -> bool:
         return True
 
 
+def _opt_float(v: Any) -> float | None:
+    if _is_nan(v):
+        return None
+    return float(v)
+
+
 def _has_valid_name(name: Any) -> float:
     if name is None or (isinstance(name, float) and math.isnan(name)):
         return 0.0
@@ -223,17 +233,20 @@ def _sigmoid(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
 
 
-def _logit(p: float) -> float:
-    p = max(1e-5, min(1.0 - 1e-5, float(p)))
-    return math.log(p / (1.0 - p))
-
-
 def _urgency_tier(prob: float) -> str:
     if prob >= 0.45:
         return "urgent"
     if prob >= 0.25:
         return "watch"
     return "healthy"
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 256), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _extract_text_signals(description: str) -> dict[str, float]:
@@ -280,7 +293,7 @@ def _dir_size_mb(path: Path) -> float:
 
 
 class FurFundMLEngine:
-    """Loads production ML artifacts when available, or real-data demo_fallback honestly."""
+    """Loads fail-closed verified production ML artifacts when valid, or honest demo_fallback."""
 
     def __init__(self, artifacts_dir: Path, data_dir: Path) -> None:
         self.artifacts_dir = Path(artifacts_dir)
@@ -289,7 +302,10 @@ class FurFundMLEngine:
 
         self.mode: str = "demo_fallback"
         self.model_loaded: bool = False
+        self.all_gates_pass: bool | None = None
+        self.live_ml_failure_reason: str | None = None
         self.manifest: dict[str, Any] = {}
+        self.business_formulas: dict[str, Any] = {}
         self.bundle_mb: float = 0.0
 
         # Live ML objects
@@ -323,7 +339,7 @@ class FurFundMLEngine:
         self.color_map: dict[int, str] = {}
         self.featured_pet_ids: list[str] = []
 
-        # Measured request latency telemetry (real wall-clock ms)
+        # Strictly measured real wall-clock latency ring buffers (no hardcoded defaults!)
         self.pet_latencies_ms: deque[float] = deque(maxlen=500)
         self.photo_latencies_ms: deque[float] = deque(maxlen=500)
         self._rescuers_cache: list[dict[str, Any]] | None = None
@@ -363,113 +379,187 @@ class FurFundMLEngine:
         else:
             self.color_map = {1: "Black", 2: "Brown", 3: "Golden", 4: "Yellow", 5: "Cream", 6: "Gray", 7: "White"}
 
-    def _try_load_live_ml(self) -> bool:
-        """Attempt strict live_ml bundle load from FURFUND_ARTIFACTS_DIR."""
-        manifest_path = self.artifacts_dir / "manifest.json"
-        lgb_path = self.artifacts_dir / "lgbm_long_stay.txt"
-        onnx_path = self.artifacts_dir / "pawpularity_vision.onnx"
-        catalog_path = self.artifacts_dir / "shelter_catalog.parquet"
+    def _fail_live_ml(self, reason: str, preserve_manifest: bool = True) -> bool:
+        """Fail-closed reset when any artifact, digest, feature order, or gate check fails."""
+        self.lgb_long_stay = None
+        self.lgb_speed = None
+        self.vision_session = None
+        self.calibrator = {}
+        self.text_pipeline = {}
+        self._tp_vocab = {}
+        self._tp_idf = np.zeros(0, dtype=np.float32)
+        self._tp_svd_components = np.zeros((0, 0), dtype=np.float32)
+        self._tp_breed1_freq = {}
+        self._tp_state_freq = {}
+        self._tp_vision_medians = {}
+        self._tp_sent_surrogate = {}
+        self.twin_embeddings = None
+        self.twin_pet_ids = []
+        self.mode = "demo_fallback"
+        self.model_loaded = False
+        self.all_gates_pass = False
+        self.live_ml_failure_reason = reason
+        if not preserve_manifest:
+            self.manifest = {}
+        return False
 
-        if not (manifest_path.exists() and lgb_path.exists() and onnx_path.exists() and catalog_path.exists()):
+    def _try_load_live_ml(self) -> bool:
+        """Strict fail-closed release bundle loader verifying all 7 files, SHA256s, feature order, and gates (P0-3)."""
+        manifest_path = self.artifacts_dir / "manifest.json"
+        if not manifest_path.exists():
+            self.all_gates_pass = None
+            self.live_ml_failure_reason = "manifest.json not found in FURFUND_ARTIFACTS_DIR"
             return False
         if lgb is None or ort is None:
-            return False
+            return self._fail_live_ml("lightgbm or onnxruntime not installed", preserve_manifest=False)
 
         try:
-            self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            self.lgb_long_stay = lgb.Booster(model_file=str(lgb_path))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return self._fail_live_ml(f"Invalid manifest.json: {exc}", preserve_manifest=False)
 
-            speed_path = self.artifacts_dir / "lgbm_adoption_speed.txt"
-            if speed_path.exists():
-                self.lgb_speed = lgb.Booster(model_file=str(speed_path))
+        self.manifest = manifest
+        self.business_formulas = manifest.get("business_formulas") or {}
 
-            cal_path = self.artifacts_dir / "lgbm_long_stay_calibrator.json"
-            if cal_path.exists():
-                self.calibrator = json.loads(cal_path.read_text(encoding="utf-8"))
+        # 1) Require ALL 7 release files to exist on disk
+        missing_files = [fn for fn in REQUIRED_RELEASE_FILES if not (self.artifacts_dir / fn).is_file()]
+        if missing_files:
+            return self._fail_live_ml(f"Incomplete release bundle; missing files: {', '.join(missing_files)}")
 
-            text_path = self.artifacts_dir / "text_pipeline.json"
-            if text_path.exists():
-                self.text_pipeline = json.loads(text_path.read_text(encoding="utf-8"))
-                self._tp_vocab = {str(k): int(v) for k, v in (self.text_pipeline.get("vocab") or {}).items()}
-                self._tp_idf = np.asarray(self.text_pipeline.get("idf") or [], dtype=np.float32)
-                raw_comps = self.text_pipeline.get("svd_components")
-                if raw_comps is None:
-                    raw_comps = self.text_pipeline.get("components")
-                self._tp_svd_components = (
-                    np.asarray(raw_comps, dtype=np.float32) if raw_comps is not None else np.zeros((0, 0), dtype=np.float32)
+        # 2) Verify SHA256 digest of EVERY required file against manifest.json["files"]
+        manifest_files = manifest.get("files")
+        if not isinstance(manifest_files, dict):
+            return self._fail_live_ml("manifest.json missing required 'files' SHA256 digest table")
+
+        for fname in REQUIRED_RELEASE_FILES:
+            meta = manifest_files.get(fname)
+            expected_sha = meta.get("sha256") if isinstance(meta, dict) else None
+            if not isinstance(expected_sha, str) or len(expected_sha.strip()) != 64:
+                return self._fail_live_ml(f"manifest.json missing valid SHA256 digest for {fname}")
+            actual_sha = _sha256_file(self.artifacts_dir / fname)
+            if actual_sha.lower() != expected_sha.strip().lower():
+                return self._fail_live_ml(
+                    f"SHA256 mismatch for {fname}: expected {expected_sha[:12]}..., got {actual_sha[:12]}..."
                 )
-                self._tp_breed1_freq = {
-                    str(k): float(v) for k, v in (self.text_pipeline.get("breed1_freq") or {}).items()
-                }
-                self._tp_state_freq = {
-                    str(k): float(v) for k, v in (self.text_pipeline.get("state_freq") or {}).items()
-                }
-                self._tp_vision_medians = {
-                    str(k): float(v) for k, v in (self.text_pipeline.get("vision_medians") or {}).items()
-                }
-                raw_sur = self.text_pipeline.get("sent_surrogate") or {}
-                if raw_sur and "score_coef" in raw_sur:
-                    self._tp_sent_surrogate = {
-                        "score_coef": np.asarray(raw_sur["score_coef"], dtype=np.float32),
-                        "score_intercept": float(raw_sur.get("score_intercept", 0.0)),
-                        "mag_coef": np.asarray(raw_sur["mag_coef"], dtype=np.float32),
-                        "mag_intercept": float(raw_sur.get("mag_intercept", 0.0)),
-                        "nsent_coef": np.asarray(raw_sur["nsent_coef"], dtype=np.float32),
-                        "nsent_intercept": float(raw_sur.get("nsent_intercept", 0.0)),
-                    }
 
+        # 3) Verify EVERY independent gate in manifest.json["gates"] explicitly equals boolean True
+        gates = manifest.get("gates")
+        if not isinstance(gates, dict):
+            return self._fail_live_ml("manifest.json missing explicit 'gates' verification object")
+        failed_gates = [g for g in REQUIRED_MANIFEST_GATES if gates.get(g) is not True]
+        if failed_gates:
+            return self._fail_live_ml(f"Release gate verification failed or missing: {', '.join(failed_gates)}")
+
+        try:
+            # 4) Load all 7 artifacts strictly
+            self.lgb_long_stay = lgb.Booster(model_file=str(self.artifacts_dir / "lgbm_long_stay.txt"))
+            self.lgb_speed = lgb.Booster(model_file=str(self.artifacts_dir / "lgbm_adoption_speed.txt"))
+            self.calibrator = json.loads(
+                (self.artifacts_dir / "lgbm_long_stay_calibrator.json").read_text(encoding="utf-8")
+            )
+            if not isinstance(self.calibrator, dict) or not (
+                ("coef" in self.calibrator and "intercept" in self.calibrator)
+                or ("x_thresholds" in self.calibrator and "y_values" in self.calibrator)
+            ):
+                return self._fail_live_ml("Invalid lgbm_long_stay_calibrator.json schema")
+
+            # Verify exact ordered feature_names match BOTH LightGBM boosters
+            manifest_feats = manifest.get("feature_names")
+            if not isinstance(manifest_feats, list) or not manifest_feats:
+                return self._fail_live_ml("manifest.json missing ordered 'feature_names'")
+            if list(manifest_feats) != list(self.lgb_long_stay.feature_name()):
+                return self._fail_live_ml("Feature order mismatch between manifest.json and lgbm_long_stay.txt")
+            if list(manifest_feats) != list(self.lgb_speed.feature_name()):
+                return self._fail_live_ml("Feature order mismatch between manifest.json and lgbm_adoption_speed.txt")
+
+            self.feature_names = list(manifest_feats)
+            if manifest.get("immutable_features"):
+                self.immutable_features = set(manifest["immutable_features"])
+            if manifest.get("modifiable_features"):
+                self.modifiable_features = set(manifest["modifiable_features"])
+
+            # Load text_pipeline.json
+            self.text_pipeline = json.loads(
+                (self.artifacts_dir / "text_pipeline.json").read_text(encoding="utf-8")
+            )
+            self._tp_vocab = {str(k): int(v) for k, v in (self.text_pipeline.get("vocab") or {}).items()}
+            self._tp_idf = np.asarray(self.text_pipeline.get("idf") or [], dtype=np.float32)
+            raw_comps = self.text_pipeline.get("svd_components")
+            if raw_comps is None:
+                raw_comps = self.text_pipeline.get("components")
+            self._tp_svd_components = (
+                np.asarray(raw_comps, dtype=np.float32) if raw_comps is not None else np.zeros((0, 0), dtype=np.float32)
+            )
+            self._tp_breed1_freq = {
+                str(k): float(v) for k, v in (self.text_pipeline.get("breed1_freq") or {}).items()
+            }
+            self._tp_state_freq = {
+                str(k): float(v) for k, v in (self.text_pipeline.get("state_freq") or {}).items()
+            }
+            self._tp_vision_medians = {
+                str(k): float(v) for k, v in (self.text_pipeline.get("vision_medians") or {}).items()
+            }
+            raw_sur = self.text_pipeline.get("sent_surrogate") or {}
+            if raw_sur and "score_coef" in raw_sur:
+                self._tp_sent_surrogate = {
+                    "score_coef": np.asarray(raw_sur["score_coef"], dtype=np.float32),
+                    "score_intercept": float(raw_sur.get("score_intercept", 0.0)),
+                    "mag_coef": np.asarray(raw_sur["mag_coef"], dtype=np.float32),
+                    "mag_intercept": float(raw_sur.get("mag_intercept", 0.0)),
+                    "nsent_coef": np.asarray(raw_sur["nsent_coef"], dtype=np.float32),
+                    "nsent_intercept": float(raw_sur.get("nsent_intercept", 0.0)),
+                }
+
+            # Load ONNX vision model with 4 threads + ORT_ENABLE_ALL
             sess_opts = ort.SessionOptions()
             sess_opts.intra_op_num_threads = 4
             sess_opts.inter_op_num_threads = 1
             sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             self.vision_session = ort.InferenceSession(
-                str(onnx_path),
+                str(self.artifacts_dir / "pawpularity_vision.onnx"),
                 sess_options=sess_opts,
                 providers=["CPUExecutionProvider"],
             )
             self.vision_input_name = self.vision_session.get_inputs()[0].name
             self.vision_output_names = [o.name for o in self.vision_session.get_outputs()]
-            # Silent warmup passes (NOT recorded in latency telemetry) to eliminate cold-start latency
+
+            # Load twin_index.npz strictly
+            z = np.load(self.artifacts_dir / "twin_index.npz", allow_pickle=False)
+            if "embeddings" not in z or "pet_ids" not in z:
+                return self._fail_live_ml("twin_index.npz missing 'embeddings' or 'pet_ids'")
+            emb = z["embeddings"].astype(np.float32)
+            pids = [str(x) for x in z["pet_ids"].tolist()]
+            if emb.ndim != 2 or len(pids) == 0 or emb.shape[0] != len(pids):
+                return self._fail_live_ml("twin_index.npz has empty or mismatched embeddings/pet_ids")
+            norms = np.linalg.norm(emb, axis=1, keepdims=True)
+            self.twin_embeddings = emb / np.clip(norms, 1e-8, None)
+            self.twin_pet_ids = pids
+
+            # Load shelter_catalog.parquet
+            df = pd.read_parquet(self.artifacts_dir / "shelter_catalog.parquet")
+            if df.empty:
+                return self._fail_live_ml("shelter_catalog.parquet is empty")
+            self._normalize_catalog(df)
+
+            # Silent warmup passes (NOT recorded in latency telemetry)
             self.vision_session.run(
                 None,
                 {self.vision_input_name: np.zeros((1, 3, 224, 224), dtype=np.float32)},
             )
             compute_cv_photo_metrics(np.zeros((64, 64, 3), dtype=np.uint8))
-
-            self.feature_names = list(self.manifest.get("feature_names") or self.lgb_long_stay.feature_name())
-            if self.manifest.get("immutable_features"):
-                self.immutable_features = set(self.manifest["immutable_features"])
-            if self.manifest.get("modifiable_features"):
-                self.modifiable_features = set(self.manifest["modifiable_features"])
-
             dummy_tab = np.zeros((1, len(self.feature_names)), dtype=np.float32)
             self.lgb_long_stay.predict(dummy_tab, raw_score=True, num_threads=1)
             self.lgb_long_stay.predict(dummy_tab, pred_contrib=True, num_threads=1)
-            if self.lgb_speed is not None:
-                self.lgb_speed.predict(np.zeros((1, len(self.lgb_speed.feature_name())), dtype=np.float32), num_threads=1)
-
-            df = pd.read_parquet(catalog_path)
-            self._normalize_catalog(df)
-
-            twin_path = self.artifacts_dir / "twin_index.npz"
-            if twin_path.exists():
-                z = np.load(twin_path, allow_pickle=False)
-                emb = z["embeddings"].astype(np.float32)
-                norms = np.linalg.norm(emb, axis=1, keepdims=True)
-                self.twin_embeddings = emb / np.clip(norms, 1e-8, None)
-                self.twin_pet_ids = [str(x) for x in z["pet_ids"].tolist()]
+            self.lgb_speed.predict(dummy_tab, num_threads=1)
 
             self.bundle_mb = _dir_size_mb(self.artifacts_dir)
             self.mode = "live_ml"
             self.model_loaded = True
+            self.all_gates_pass = True
+            self.live_ml_failure_reason = None
             return True
-        except Exception:
-            # Fail cleanly back to demo_fallback without claiming live_ml
-            self.lgb_long_stay = None
-            self.vision_session = None
-            self.mode = "demo_fallback"
-            self.model_loaded = False
-            return False
+        except Exception as exc:
+            return self._fail_live_ml(f"Failed loading release bundle: {exc}")
 
     def _load_demo_fallback_catalog(self) -> None:
         """Load real PetFinder.my train.csv rows (or synthetic mini-catalog if data_dir missing)."""
@@ -479,7 +569,6 @@ class FurFundMLEngine:
         else:
             df = self._make_minimal_synthetic_catalog()
 
-        # Enrich labels
         df["Name"] = df["Name"].fillna("").astype(str).str.strip()
         df.loc[df["Name"] == "", "Name"] = "Unnamed Rescue"
         df["Description"] = df["Description"].fillna("").astype(str)
@@ -488,13 +577,13 @@ class FurFundMLEngine:
         df["ColorName"] = df["Color1"].astype(int).map(self.color_map).fillna("Mixed Coat")
         df["StateName"] = df["State"].astype(int).map(self.state_map).fillna("Selangor")
         df["PhotoAmt"] = df["PhotoAmt"].fillna(0).astype(float).round().astype(int)
+        df["VideoAmt"] = df["VideoAmt"].fillna(0).astype(int) if "VideoAmt" in df.columns else 0
         df["Age"] = df["Age"].fillna(12).astype(int)
         df["Fee"] = df["Fee"].fillna(0).astype(float)
         df["Quantity"] = df["Quantity"].fillna(1).astype(int)
         df["Health"] = df["Health"].fillna(1).astype(int)
         df["MaturitySize"] = df["MaturitySize"].fillna(2).astype(int)
 
-        # Vectorized Stage-1 EDA-calibrated fallback risk scores
         photo_amt = df["PhotoAmt"].to_numpy(dtype=np.float32)
         age = df["Age"].to_numpy(dtype=np.float32)
         is_dog = (df["Type"].to_numpy() == 1).astype(np.float32)
@@ -524,36 +613,42 @@ class FurFundMLEngine:
         )
         probs = 1.0 / (1.0 + np.exp(-np.clip(logit, -10.0, 10.0)))
         df["prob_long_stay"] = np.round(probs.astype(np.float64), 4)
-        df["pred_speed_class"] = np.where(
+        pred_cls = np.where(
             probs >= 0.48, 4, np.where(probs >= 0.32, 3, np.where(probs >= 0.20, 2, np.where(probs >= 0.12, 1, 0)))
         )
-        df["expected_stay_days"] = np.round(12.0 + 135.0 * probs, 1)
+        df["pred_speed_class"] = pred_cls
+        df["expected_stay_days"] = [expected_stay_days_for_class(int(c)) for c in pred_cls]
 
-        base_rm = np.where(df["Type"].to_numpy() == 1, 180.0, 135.0)
-        size_add = np.select(
-            [df["MaturitySize"] == 1, df["MaturitySize"] == 2, df["MaturitySize"] == 3, df["MaturitySize"] == 4],
-            [0.0, 20.0, 55.0, 90.0],
-            default=20.0,
-        )
-        health_add = np.select([df["Health"] == 2, df["Health"] == 3], [110.0, 240.0], default=0.0)
-        qty_factor = 1.0 + 0.55 * (np.clip(df["Quantity"].to_numpy(), 1, 10) - 1)
-        df["est_monthly_care_rm"] = np.round((base_rm + size_add + health_add) * qty_factor, 2)
+        df["est_monthly_care_rm"] = [
+            estimate_monthly_care_rm(int(t), int(ms), int(h), int(q), int(v), int(d), int(s))
+            for t, ms, h, q, v, d, s in zip(
+                df["Type"], df["MaturitySize"], df["Health"], df["Quantity"],
+                df["Vaccinated"], df["Dewormed"], df["Sterilized"],
+            )
+        ]
         df["funding_priority_score"] = np.round(df["prob_long_stay"] * df["est_monthly_care_rm"], 2)
 
-        # Deterministic proxy pawpularity in fallback (NaN if 0 photos)
         hash_jitter = (df["PetID"].astype(str).apply(lambda s: (sum(ord(c) for c in s) % 19) - 9)).to_numpy(dtype=np.float32)
         paw_proxy = np.clip(38.0 + np.minimum(photo_amt, 6) * 2.8 - 4.0 * injured + hash_jitter, 16.0, 82.0)
         df["pawpularity_score"] = np.where(photo_amt > 0, np.round(paw_proxy, 1), np.nan)
-        df["photo_blur_prob"] = np.where(photo_amt > 0, np.round(np.clip(0.24 - 0.02 * photo_amt, 0.05, 0.6), 3), 0.5)
-        df["photo_occlusion_prob"] = np.where(photo_amt > 0, 0.22, 0.5)
-        df["photo_eyes_prob"] = np.where(photo_amt > 0, 0.66, 0.0)
-        df["photo_face_prob"] = np.where(photo_amt > 0, 0.74, 0.0)
-        df["photo_near_prob"] = np.where(photo_amt > 0, 0.58, 0.0)
-        df["photo_cv_sharpness"] = np.where(photo_amt > 0, 140.0, 0.0)
-        df["photo_cv_brightness"] = np.where(photo_amt > 0, 122.0, 0.0)
+        df["photo_blur_prob"] = np.where(photo_amt > 0, np.round(np.clip(0.24 - 0.02 * photo_amt, 0.05, 0.6), 3), np.nan)
+        df["photo_occlusion_prob"] = np.where(photo_amt > 0, 0.22, np.nan)
+        df["photo_eyes_prob"] = np.where(photo_amt > 0, 0.66, np.nan)
+        df["photo_face_prob"] = np.where(photo_amt > 0, 0.74, np.nan)
+        df["photo_near_prob"] = np.where(photo_amt > 0, 0.58, np.nan)
+        df["photo_cv_sharpness"] = np.where(photo_amt > 0, 5.2, np.nan)
+        df["photo_cv_brightness"] = np.where(photo_amt > 0, 0.47, np.nan)
+        df["photo_cv_contrast"] = np.where(photo_amt > 0, 0.22, np.nan)
+        df["photo_cv_saturation"] = np.where(photo_amt > 0, 0.23, np.nan)
+        df["photo_cv_aspect_ratio"] = np.where(photo_amt > 0, 1.0, np.nan)
+        df["photo_cv_edge_density"] = np.where(photo_amt > 0, 0.10, np.nan)
 
-        # Simulated modifiable uplift potential
-        opt_logit = logit - np.where(photo_amt == 0, 1.85, np.where(photo_amt <= 2, 0.78, 0.35)) - np.where(desc_len < 120, 0.42, 0.16) - 0.16 * unk_med
+        opt_logit = (
+            logit
+            - np.where(photo_amt == 0, 1.85, np.where(photo_amt <= 2, 0.78, 0.35))
+            - np.where(desc_len < 120, 0.42, 0.16)
+            - 0.16 * unk_med
+        )
         opt_probs = 1.0 / (1.0 + np.exp(-np.clip(opt_logit, -10.0, 10.0)))
         df["modifiable_uplift_potential"] = np.round(np.maximum(0.0, probs - opt_probs), 4)
         df["primary_image_relpath"] = np.where(
@@ -569,19 +664,18 @@ class FurFundMLEngine:
         self.bundle_mb = 0.0
 
     def _make_minimal_synthetic_catalog(self) -> pd.DataFrame:
-        """Tiny fallback if PETFINDER_DATA_DIR is absent in an isolated container."""
         rows = [
-            ("86e1089a3", "Nibble", 2, 3, 299, 0, 1, 1, 7, 0, 1, 1, 2, 2, 2, 1, 1, 100, 41326, "rescuer_selangor_01", 1, "Gentle tabby kitten rescued in Petaling Jaya.", 2),
-            ("3422e4906", "Brisco", 1, 24, 307, 0, 1, 2, 7, 0, 2, 2, 3, 3, 3, 2, 1, 0, 41336, "rescuer_johor_01", 0, "Needs medical checkup.", 4),
-            ("a1b2c3d4e", "Kopi", 1, 30, 307, 0, 2, 2, 0, 0, 3, 1, 1, 1, 1, 1, 1, 50, 41326, "rescuer_selangor_01", 1, "Calm brown kampong dog waiting 4 months at shelter.", 4),
-            ("f1e2d3c4b", "Milo", 2, 18, 266, 0, 1, 3, 7, 0, 2, 2, 3, 3, 3, 1, 3, 0, 41327, "rescuer_penang_01", 1, "Three bonded siblings rescued near Penang market.", 4),
-            ("b2c3d4e5f", "Luna", 2, 42, 265, 0, 2, 1, 0, 0, 2, 2, 1, 1, 1, 2, 1, 0, 41401, "rescuer_kl_01", 2, "Senior black cat recovering from minor paw injury.", 4),
-            ("c3d4e5f6a", "Biscuit", 1, 14, 307, 0, 1, 3, 5, 0, 2, 1, 2, 2, 3, 1, 2, 0, 41330, "rescuer_perak_01", 0, "Shy litter pair needing boarding and vaccines.", 4),
+            ("86e1089a3", "Nibble", 2, 3, 299, 0, 1, 1, 7, 0, 1, 1, 2, 2, 2, 1, 1, 100, 41326, "rescuer_selangor_01", 1, 0, "Gentle tabby kitten rescued in Petaling Jaya.", 2),
+            ("3422e4906", "Brisco", 1, 24, 307, 0, 1, 2, 7, 0, 2, 2, 3, 3, 3, 2, 1, 0, 41336, "rescuer_johor_01", 0, 0, "Needs medical checkup.", 4),
+            ("a1b2c3d4e", "Kopi", 1, 30, 307, 0, 2, 2, 0, 0, 3, 1, 1, 1, 1, 1, 1, 50, 41326, "rescuer_selangor_01", 1, 0, "Calm brown kampong dog waiting 4 months at shelter.", 4),
+            ("f1e2d3c4b", "Milo", 2, 18, 266, 0, 1, 3, 7, 0, 2, 2, 3, 3, 3, 1, 3, 0, 41327, "rescuer_penang_01", 1, 0, "Three bonded siblings rescued near Penang market.", 4),
+            ("b2c3d4e5f", "Luna", 2, 42, 265, 0, 2, 1, 0, 0, 2, 2, 1, 1, 1, 2, 1, 0, 41401, "rescuer_kl_01", 2, 0, "Senior black cat recovering from minor paw injury.", 4),
+            ("c3d4e5f6a", "Biscuit", 1, 14, 307, 0, 1, 3, 5, 0, 2, 1, 2, 2, 3, 1, 2, 0, 41330, "rescuer_perak_01", 0, 0, "Shy litter pair needing boarding and vaccines.", 4),
         ]
         cols = [
             "PetID", "Name", "Type", "Age", "Breed1", "Breed2", "Gender", "Color1", "Color2", "Color3",
             "MaturitySize", "FurLength", "Vaccinated", "Dewormed", "Sterilized", "Health", "Quantity",
-            "Fee", "State", "RescuerID", "PhotoAmt", "Description", "AdoptionSpeed",
+            "Fee", "State", "RescuerID", "PhotoAmt", "VideoAmt", "Description", "AdoptionSpeed",
         ]
         return pd.DataFrame(rows, columns=cols)
 
@@ -595,6 +689,11 @@ class FurFundMLEngine:
         if "Description" not in df.columns:
             df["Description"] = ""
         df["Description"] = df["Description"].fillna("").astype(str)
+        for col, default in (("Breed2", 0), ("Color2", 0), ("Color3", 0), ("VideoAmt", 0)):
+            if col not in df.columns:
+                df[col] = default
+            else:
+                df[col] = df[col].fillna(default).astype(int)
         if "TypeName" not in df.columns:
             df["TypeName"] = np.where(df["Type"].astype(int) == 1, "Dog", "Cat")
         if "BreedName" not in df.columns:
@@ -610,82 +709,77 @@ class FurFundMLEngine:
                 "",
             )
         if "est_monthly_care_rm" not in df.columns:
+            care_cfg = self.business_formulas.get("care_cost_rm")
             df["est_monthly_care_rm"] = [
-                estimate_monthly_care_rm(int(t), int(ms), int(h), int(q))
-                for t, ms, h, q in zip(df["Type"], df["MaturitySize"], df["Health"], df["Quantity"])
+                estimate_monthly_care_rm(int(t), int(ms), int(h), int(q), int(v), int(d), int(s), formulas=care_cfg)
+                for t, ms, h, q, v, d, s in zip(
+                    df["Type"], df["MaturitySize"], df["Health"], df["Quantity"],
+                    df["Vaccinated"], df["Dewormed"], df["Sterilized"],
+                )
             ]
         if "funding_priority_score" not in df.columns:
             df["funding_priority_score"] = np.round(df["prob_long_stay"] * df["est_monthly_care_rm"], 2)
         if "expected_stay_days" not in df.columns:
-            df["expected_stay_days"] = np.round(12.0 + 135.0 * df["prob_long_stay"], 1)
+            df["expected_stay_days"] = [
+                expected_stay_days_for_class(int(c), self.business_formulas)
+                for c in df.get("pred_speed_class", pd.Series([2] * len(df)))
+            ]
         if "modifiable_uplift_potential" not in df.columns:
-            df["modifiable_uplift_potential"] = 0.14
+            df["modifiable_uplift_potential"] = 0.0
+
+        # Documented Risk Exposure per RM 100/mo of Care (P0-6)
+        df["risk_per_100rm"] = np.round(
+            df["prob_long_stay"].astype(np.float64) / np.maximum(df["est_monthly_care_rm"].astype(np.float64) / 100.0, 0.01),
+            4,
+        )
 
         self.catalog_df = df
-        # Fast dictionary index for O(1) pet lookup
         records = df.to_dict(orient="records")
         self.pet_lookup = {str(r["PetID"]): r for r in records}
         self._pick_featured_examples()
 
     def _pick_featured_examples(self) -> None:
-        """Select 3 compelling real shelter pets for zero-upload judge workflows."""
         df = self.catalog_df
         if df.empty:
             self.featured_pet_ids = []
             return
-
         chosen: list[str] = []
 
         def _has_disk_image(pet_id: str, rel: str) -> bool:
             return resolve_pet_image_path(self.data_dir, pet_id, rel) is not None
 
-        # 1) High-risk adult mixed-breed dog WITH a real photo on disk and weak description/photo count
         cand1 = df[
-            (df["Type"] == 1)
-            & (df["PhotoAmt"] >= 1)
-            & (df["PhotoAmt"] <= 2)
-            & (df["Age"] >= 12)
-            & (df["prob_long_stay"] >= 0.45)
+            (df["Type"] == 1) & (df["PhotoAmt"] >= 1) & (df["PhotoAmt"] <= 2) & (df["Age"] >= 12) & (df["prob_long_stay"] >= 0.45)
         ].sort_values("funding_priority_score", ascending=False)
         for _, r in cand1.head(40).iterrows():
             if _has_disk_image(str(r["PetID"]), str(r.get("primary_image_relpath", ""))):
                 chosen.append(str(r["PetID"]))
                 break
 
-        # 2) High-risk cat WITH real photo on disk & missing medical info or injury
         cand2 = df[
-            (df["Type"] == 2)
-            & (df["PhotoAmt"] >= 1)
-            & (df["prob_long_stay"] >= 0.42)
-            & (~df["PetID"].isin(chosen))
+            (df["Type"] == 2) & (df["PhotoAmt"] >= 1) & (df["prob_long_stay"] >= 0.42) & (~df["PetID"].isin(chosen))
         ].sort_values("funding_priority_score", ascending=False)
         for _, r in cand2.head(40).iterrows():
             if _has_disk_image(str(r["PetID"]), str(r.get("primary_image_relpath", ""))):
                 chosen.append(str(r["PetID"]))
                 break
 
-        # 3) High-risk 0-photo or multi-pet litter pet showing dramatic PhotoAmt uplift lever
         cand3 = df[
-            (df["PhotoAmt"] == 0)
-            & (df["prob_long_stay"] >= 0.50)
-            & (~df["PetID"].isin(chosen))
+            (df["PhotoAmt"] == 0) & (df["prob_long_stay"] >= 0.50) & (~df["PetID"].isin(chosen))
         ].sort_values("funding_priority_score", ascending=False)
         for _, r in cand3.head(10).iterrows():
             chosen.append(str(r["PetID"]))
             break
 
-        # Fill up to 3 if dataset is minimal
         if len(chosen) < 3:
             for pid in df.sort_values("funding_priority_score", ascending=False)["PetID"].astype(str):
                 if pid not in chosen:
                     chosen.append(pid)
                 if len(chosen) >= 3:
                     break
-
         self.featured_pet_ids = chosen[:3]
 
     def _build_fallback_twin_index(self) -> None:
-        """Build a compact color+trait similarity index over top high-risk pets with images."""
         df = self.catalog_df
         if df.empty:
             return
@@ -695,13 +789,10 @@ class FurFundMLEngine:
         if pool.empty:
             pool = df.head(200)
 
-        vecs = []
-        ids = []
+        vecs, ids = [], []
         for _, r in pool.iterrows():
-            # 32-d deterministic trait/coat color proxy aligned with HSV bins
             v = np.zeros(32, dtype=np.float32)
             color1 = int(r.get("Color1", 1))
-            # Map PetFinder ColorIDs (1=Black,2=Brown,3=Golden,4=Yellow,5=Cream,6=Gray,7=White) to HSV-ish buckets
             color_map_idx = {1: 20, 2: 2, 3: 3, 4: 4, 5: 25, 6: 13, 7: 27}
             v[color_map_idx.get(color1, 2)] = 1.0
             v[12 + (int(r.get("Type", 1)) % 4)] = 0.6
@@ -724,12 +815,13 @@ class FurFundMLEngine:
     ) -> dict[str, Any]:
         pet_id = str(row["PetID"])
         prob = float(row.get("prob_long_stay", 0.35))
-        base_rm = float(row.get("est_monthly_care_rm", 180.0))
+        base_rm = float(row.get("est_monthly_care_rm", 190.0))
         scaled_rm = round(base_rm * care_multiplier, 2)
         priority = round(prob * scaled_rm, 2)
+        risk_per_100 = round(prob / max(scaled_rm / 100.0, 0.01), 4)
         photo_amt = int(row.get("PhotoAmt", 0))
-        paw = row.get("pawpularity_score")
-        paw_val = None if (paw is None or (isinstance(paw, float) and math.isnan(paw))) else round(float(paw), 1)
+        paw = _opt_float(row.get("pawpularity_score"))
+        paw_val = None if paw is None else round(paw, 1)
 
         top_factors: list[dict[str, Any]] = []
         raw_top = row.get("top_risk_factors_json")
@@ -749,10 +841,13 @@ class FurFundMLEngine:
             "type_name": str(row.get("TypeName") or ("Dog" if int(row.get("Type", 1)) == 1 else "Cat")),
             "age": int(row.get("Age", 12)),
             "breed1": int(row.get("Breed1", 307)),
+            "breed2": int(row.get("Breed2", 0) or 0),
             "breed_name": str(row.get("BreedName") or "Mixed Breed"),
             "gender": int(row.get("Gender", 1)),
             "gender_name": GENDER_NAMES.get(int(row.get("Gender", 1)), "Unknown"),
             "color1": int(row.get("Color1", 1)),
+            "color2": int(row.get("Color2", 0) or 0),
+            "color3": int(row.get("Color3", 0) or 0),
             "color_name": str(row.get("ColorName") or "Mixed Coat"),
             "maturity_size": int(row.get("MaturitySize", 2)),
             "fur_length": int(row.get("FurLength", 1)),
@@ -766,16 +861,21 @@ class FurFundMLEngine:
             "state": int(row.get("State", 41326)),
             "state_name": str(row.get("StateName") or "Selangor"),
             "photo_amt": photo_amt,
+            "video_amt": int(row.get("VideoAmt", 0) or 0),
             "description": str(row.get("Description") or ""),
             "image_url": f"/api/images/{pet_id}",
             "has_image": photo_amt > 0,
             "prob_long_stay": round(prob, 4),
             "pred_speed_class": int(row.get("pred_speed_class", 4 if prob >= 0.45 else 2)),
-            "expected_stay_days": round(float(row.get("expected_stay_days", 12.0 + 135.0 * prob)), 1),
+            "expected_stay_days": round(
+                float(row.get("expected_stay_days", expected_stay_days_for_class(int(row.get("pred_speed_class", 2)), self.business_formulas))),
+                1,
+            ),
             "est_monthly_care_rm": scaled_rm,
             "funding_priority_score": priority,
+            "risk_per_100rm": risk_per_100,
             "pawpularity_score": paw_val,
-            "modifiable_uplift_potential": round(float(row.get("modifiable_uplift_potential", 0.14)), 4),
+            "modifiable_uplift_potential": round(float(row.get("modifiable_uplift_potential", 0.0)), 4),
             "urgency_tier": _urgency_tier(prob),
             "funded_rm": round(float((funded_map or {}).get(pet_id, 0.0)), 2),
             "goal_rm": round(sum(m["amount_rm"] for m in STANDARD_MILESTONES), 2),
@@ -863,11 +963,12 @@ class FurFundMLEngine:
                 )
                 df = df[mask]
 
+        # Honest documented sorting (P0-6: risk_per_rm genuinely sorts by prob_long_stay / RM 100 care)
         sort_map = {
             "funding_priority": ("funding_priority_score", False),
             "risk_desc": ("prob_long_stay", False),
             "uplift_desc": ("modifiable_uplift_potential", False),
-            "risk_per_rm": ("modifiable_uplift_potential", False),
+            "risk_per_rm": ("risk_per_100rm", False),
             "photos_asc": ("PhotoAmt", True),
             "age_desc": ("Age", False),
         }
@@ -877,7 +978,10 @@ class FurFundMLEngine:
 
         total = int(len(df))
         page = df.iloc[offset : offset + limit]
-        items = [self._row_to_pet_card(r, funded_map=funded_map, care_multiplier=care_multiplier) for r in page.to_dict(orient="records")]
+        items = [
+            self._row_to_pet_card(r, funded_map=funded_map, care_multiplier=care_multiplier)
+            for r in page.to_dict(orient="records")
+        ]
         featured = [
             self._row_to_pet_card(self.pet_lookup[pid], funded_map=funded_map, care_multiplier=care_multiplier)
             for pid in self.featured_pet_ids
@@ -896,7 +1000,7 @@ class FurFundMLEngine:
         }
 
     # ------------------------------------------------------------------
-    # Real-time Tabular Scoring + Exact TreeSHAP + Constrained Counterfactual
+    # Real-time Tabular Scoring + Exact TreeSHAP + Strictly Isolated Counterfactuals
     # ------------------------------------------------------------------
     def _calibrate_raw_score(self, raw_score: float) -> float:
         raw_prob = _sigmoid(raw_score)
@@ -907,7 +1011,6 @@ class FurFundMLEngine:
         if "x_thresholds" in cal and "y_values" in cal:
             xs = np.asarray(cal["x_thresholds"], dtype=np.float64)
             ys = np.asarray(cal["y_values"], dtype=np.float64)
-            # Determine whether calibrator expects raw prob or raw score
             inp = raw_prob if float(xs.min()) >= 0.0 and float(xs.max()) <= 1.0 else raw_score
             return float(np.clip(np.interp(inp, xs, ys), 0.001, 0.999))
         if "coef" in cal and "intercept" in cal:
@@ -918,7 +1021,6 @@ class FurFundMLEngine:
         return raw_prob
 
     def _project_text_and_sentiment(self, description: str, txt: dict[str, float]) -> tuple[np.ndarray, dict[str, float]]:
-        """Run exact unigram+bigram sublinear TF-IDF + SVD + Ridge sentiment surrogate (< 0.4 ms)."""
         svd_dim = int(self._tp_svd_components.shape[0]) if self._tp_svd_components.ndim == 2 else 0
         if svd_dim > 0 and self._tp_vocab:
             toks = TOKEN_RE.findall((description or "").lower())
@@ -975,45 +1077,79 @@ class FurFundMLEngine:
             }
         return svd_vec, sent_vals
 
-    def _normalize_vision_value(self, col: str, raw: Any) -> float:
-        if _is_nan(raw):
-            return float(self._tp_vision_medians.get(col, float("nan")))
-        val = float(raw)
-        if col == "photo_cv_sharpness" and val > 15.0:
-            return float(math.log1p(max(0.0, val)))
-        if col in ("photo_cv_brightness", "photo_cv_contrast", "photo_cv_saturation") and val > 1.0:
-            return float(np.clip(val / 255.0, 0.0, 1.0))
-        return val
+    def _hydrate_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Hydrate ALL 87 model inputs from shelter_catalog.parquet when pet_id is supplied (P0-4)."""
+        merged: dict[str, Any] = {}
+        pet_id = payload.get("pet_id")
+        if pet_id and str(pet_id) in self.pet_lookup:
+            row = self.pet_lookup[str(pet_id)]
+            catalog_map = {
+                "name": row.get("Name"),
+                "type": row.get("Type"),
+                "age": row.get("Age"),
+                "breed1": row.get("Breed1"),
+                "breed2": row.get("Breed2", 0),
+                "gender": row.get("Gender"),
+                "color1": row.get("Color1"),
+                "color2": row.get("Color2", 0),
+                "color3": row.get("Color3", 0),
+                "maturity_size": row.get("MaturitySize"),
+                "fur_length": row.get("FurLength"),
+                "vaccinated": row.get("Vaccinated"),
+                "dewormed": row.get("Dewormed"),
+                "sterilized": row.get("Sterilized"),
+                "health": row.get("Health"),
+                "quantity": row.get("Quantity"),
+                "state": row.get("State"),
+                "fee": row.get("Fee"),
+                "photo_amt": row.get("PhotoAmt"),
+                "video_amt": row.get("VideoAmt", 0),
+                "description": row.get("Description"),
+                "sent_score": _opt_float(row.get("sent_score")),
+                "sent_magnitude": _opt_float(row.get("sent_magnitude")),
+                "sent_n_sentences": _opt_float(row.get("sent_n_sentences")),
+            }
+            for col in ALL_VISION_COLS:
+                catalog_map[col] = _opt_float(row.get(col))
+            merged.update(catalog_map)
+
+        # Overlay ONLY explicitly supplied non-None user fields
+        for k, v in payload.items():
+            if v is not None:
+                merged[k] = v
+        return merged
 
     def _build_feature_dict(self, payload: dict[str, Any]) -> dict[str, float]:
-        desc = str(payload.get("description") or "")
+        merged = self._hydrate_payload(payload)
+        desc = str(merged.get("description") or "")
         txt = _extract_text_signals(desc)
         svd_vec, sent_sur = self._project_text_and_sentiment(desc, txt)
 
-        age = float(np.clip(float(payload.get("age", 18)), 0.0, 300.0))
-        vacc = int(payload.get("vaccinated", 3))
-        deworm = int(payload.get("dewormed", 3))
-        steril = int(payload.get("sterilized", 3))
+        age = float(np.clip(float(merged.get("age", 18)), 0.0, 300.0))
+        vacc = int(merged.get("vaccinated", 3))
+        deworm = int(merged.get("dewormed", 3))
+        steril = int(merged.get("sterilized", 3))
         unk_med = float((vacc == 3) + (deworm == 3) + (steril == 3))
-        breed1 = int(payload.get("breed1", 307))
-        breed2 = int(payload.get("breed2", 0))
+        breed1 = int(merged.get("breed1", 307))
+        breed2 = int(merged.get("breed2", 0))
         is_mixed = 1.0 if (breed1 == 307 or breed2 > 0) else 0.0
-        c1 = int(payload.get("color1", 1))
-        c2 = int(payload.get("color2", 0))
-        c3 = int(payload.get("color3", 0))
-        qty = float(np.clip(float(payload.get("quantity", 1)), 1.0, 20.0))
-        state = int(payload.get("state", 41326))
-        photo_amt = float(np.clip(float(payload.get("photo_amt", 1)), 0.0, 30.0))
-        video_amt = float(np.clip(float(payload.get("video_amt", 0)), 0.0, 10.0))
-        fee = float(np.clip(float(payload.get("fee", 0.0)), 0.0, 5000.0))
+        c1 = int(merged.get("color1", 1))
+        c2 = int(merged.get("color2", 0))
+        c3 = int(merged.get("color3", 0))
+        qty = float(np.clip(float(merged.get("quantity", 1)), 1.0, 20.0))
+        state = int(merged.get("state", 41326))
+        photo_amt = float(np.clip(float(merged.get("photo_amt", 1)), 0.0, 30.0))
+        video_amt = float(np.clip(float(merged.get("video_amt", 0)), 0.0, 10.0))
+        fee = float(np.clip(float(merged.get("fee", 0.0)), 0.0, 5000.0))
 
-        sent_score = float(payload["sent_score"]) if not _is_nan(payload.get("sent_score")) else sent_sur["sent_score"]
-        sent_mag = float(payload["sent_magnitude"]) if not _is_nan(payload.get("sent_magnitude")) else sent_sur["sent_magnitude"]
-        sent_ns = float(payload["sent_n_sentences"]) if not _is_nan(payload.get("sent_n_sentences")) else sent_sur["sent_n_sentences"]
+        # Use sentiment surrogate if description was edited away from catalog or sentiment absent
+        sent_score = float(merged["sent_score"]) if not _is_nan(merged.get("sent_score")) else sent_sur["sent_score"]
+        sent_mag = float(merged["sent_magnitude"]) if not _is_nan(merged.get("sent_magnitude")) else sent_sur["sent_magnitude"]
+        sent_ns = float(merged["sent_n_sentences"]) if not _is_nan(merged.get("sent_n_sentences")) else sent_sur["sent_n_sentences"]
 
         feats: dict[str, float] = {
             # Immutable (23)
-            "Type": float(payload.get("type", 1)),
+            "Type": float(merged.get("type", 1)),
             "Age": age,
             "age_log1p": float(math.log1p(age)),
             "age_bucket": _age_to_bucket(age),
@@ -1021,17 +1157,17 @@ class FurFundMLEngine:
             "Breed2": float(breed2),
             "is_mixed_breed": is_mixed,
             "breed1_freq": float(self._tp_breed1_freq.get(str(breed1), 0.0)),
-            "Gender": float(payload.get("gender", 1)),
+            "Gender": float(merged.get("gender", 1)),
             "Color1": float(c1),
             "Color2": float(c2),
             "Color3": float(c3),
             "num_colors": float((c1 > 0) + (c2 > 0) + (c3 > 0)),
-            "MaturitySize": float(payload.get("maturity_size", 2)),
-            "FurLength": float(payload.get("fur_length", 1)),
+            "MaturitySize": float(merged.get("maturity_size", 2)),
+            "FurLength": float(merged.get("fur_length", 1)),
             "Vaccinated": float(vacc),
             "Dewormed": float(deworm),
             "Sterilized": float(steril),
-            "Health": float(payload.get("health", 1)),
+            "Health": float(merged.get("health", 1)),
             "Quantity": qty,
             "is_litter": 1.0 if qty > 1.0 else 0.0,
             "State": float(state),
@@ -1040,7 +1176,7 @@ class FurFundMLEngine:
             "PhotoAmt": photo_amt,
             "has_photo": 1.0 if photo_amt > 0.0 else 0.0,
             "VideoAmt": video_amt,
-            "has_name": _has_valid_name(payload.get("name")),
+            "has_name": _has_valid_name(merged.get("name", "Shelter Pet")),
             "Fee": fee,
             "has_fee": 1.0 if fee > 0.0 else 0.0,
             "fee_log1p": float(math.log1p(fee)),
@@ -1051,12 +1187,16 @@ class FurFundMLEngine:
             "sent_n_sentences": sent_ns,
         }
 
-        # Vision & OpenCV features (19): strictly NaN when PhotoAmt == 0; normalized/median-filled when PhotoAmt > 0
+        # Explicit canonical units ONLY — zero unit-guessing heuristics (P0-4)
         for col in ALL_VISION_COLS:
             if photo_amt <= 0.0:
                 feats[col] = float("nan")
             else:
-                feats[col] = self._normalize_vision_value(col, payload.get(col))
+                raw = merged.get(col)
+                if _is_nan(raw):
+                    feats[col] = float(self._tp_vision_medians.get(col, float("nan")))
+                else:
+                    feats[col] = float(raw)
 
         prefix = str(self.text_pipeline.get("feature_prefix", "text_svd_"))
         for i, val in enumerate(svd_vec.tolist()):
@@ -1071,7 +1211,6 @@ class FurFundMLEngine:
         include_shap: bool = True,
         include_speed: bool = True,
     ) -> tuple[float, int, float, list[dict[str, Any]]]:
-        """Return (prob_long_stay, pred_speed_class, shap_base_value, shap_contributions)."""
         if self.mode == "live_ml" and self.lgb_long_stay is not None:
             names = self.feature_names
             row_vec = np.array([[feats.get(f, float("nan")) for f in names]], dtype=np.float32)
@@ -1099,16 +1238,14 @@ class FurFundMLEngine:
                 shap_items.sort(key=lambda x: abs(x["shap_value"]), reverse=True)
 
             if include_speed and self.lgb_speed is not None:
-                sp_names = self.lgb_speed.feature_name()
-                sp_vec = np.array([[feats.get(f, float("nan")) for f in sp_names]], dtype=np.float32)
-                cont_speed = float(self.lgb_speed.predict(sp_vec, num_threads=1)[0])
-                cuts = self.manifest.get("qwk_thresholds", [0.5, 1.5, 2.5, 3.5])
+                cont_speed = float(self.lgb_speed.predict(row_vec, num_threads=1)[0])
+                cuts = self.manifest.get("qwk_thresholds", [1.71146, 2.16534, 2.48568, 2.87028])
                 speed_cls = int(sum(cont_speed > float(t) for t in cuts))
             else:
                 speed_cls = 4 if prob >= 0.45 else (3 if prob >= 0.30 else (2 if prob >= 0.18 else 1))
             return prob, speed_cls, round(base_val, 4), shap_items[:12]
 
-        # Honest empirically-calibrated demo_fallback additive log-odds model
+        # Honest empirically-calibrated demo_fallback additive log-odds model (monotone in PhotoAmt!)
         base_val = -0.92
         photo_amt = feats["PhotoAmt"]
         age = feats["Age"]
@@ -1117,13 +1254,11 @@ class FurFundMLEngine:
         desc_len = feats["desc_len"]
         unk_med = feats["medical_info_unknown_count"]
 
+        # Strictly monotonically non-increasing photo contribution across PhotoAmt = 0..10
+        photo_contrib = 1.38 if photo_amt <= 0 else round(0.45 - 0.16 * min(photo_amt, 8.0), 4)
+
         contributions = [
-            (
-                "PhotoAmt",
-                "modifiable",
-                1.38 if photo_amt == 0 else (0.35 if photo_amt <= 2 else (-0.54 if photo_amt >= 6 else -0.14 * (photo_amt - 2))),
-                int(photo_amt),
-            ),
+            ("PhotoAmt", "modifiable", photo_contrib, int(photo_amt)),
             (
                 "pawpularity_score",
                 "modifiable",
@@ -1154,12 +1289,7 @@ class FurFundMLEngine:
                 -0.14 if feats["desc_has_personality_story"] > 0.5 else 0.11,
                 "Yes" if feats["desc_has_personality_story"] > 0.5 else "Missing",
             ),
-            (
-                "medical_info_unknown_count",
-                "modifiable",
-                round(0.18 * unk_med, 4),
-                int(unk_med),
-            ),
+            ("medical_info_unknown_count", "modifiable", round(0.18 * unk_med, 4), int(unk_med)),
             (
                 "Fee",
                 "modifiable",
@@ -1184,12 +1314,7 @@ class FurFundMLEngine:
                 0.55 if feats["Health"] >= 3 else (0.38 if feats["Health"] == 2 else -0.04),
                 HEALTH_NAMES.get(int(feats["Health"]), "Healthy"),
             ),
-            (
-                "Quantity",
-                "immutable",
-                0.30 if feats["Quantity"] >= 2 else -0.03,
-                int(feats["Quantity"]),
-            ),
+            ("Quantity", "immutable", 0.30 if feats["Quantity"] >= 2 else -0.03, int(feats["Quantity"])),
             (
                 "State",
                 "immutable",
@@ -1214,91 +1339,110 @@ class FurFundMLEngine:
         ]
         return prob, speed_cls, base_val, shap_items
 
-    def _apply_photo_upgrade_sync(
-        self,
-        feats: dict[str, float],
-        target_photos: int,
-        target_paw: float | None = None,
-    ) -> None:
-        """Keep PhotoAmt, has_photo, and all 19 vision/OpenCV features cleanly synchronized."""
+    def _apply_photo_count_only(self, feats: dict[str, float], target_photos: int, cur_photos: int) -> None:
+        """Strictly isolated PhotoAmt lever — NEVER alters pawpularity/blur/eyes unless transitioning 0 <-> >=1 (P0-5)."""
         feats["PhotoAmt"] = float(target_photos)
         feats["has_photo"] = 1.0 if target_photos > 0 else 0.0
         if target_photos <= 0:
             for col in ALL_VISION_COLS:
                 feats[col] = float("nan")
+        elif cur_photos <= 0:
+            # Transitioning 0 -> >=1 requires valid baseline vision medians for newly uploaded photos
+            for col in ALL_VISION_COLS:
+                if _is_nan(feats.get(col)):
+                    feats[col] = float(self._tp_vision_medians.get(col, 37.0 if col == "pawpularity_score" else 0.5))
+
+    def _apply_photo_quality_only(self, feats: dict[str, float], target_paw: float, cur_paw: float) -> None:
+        """Strictly isolated Pawpularity lever — NEVER improves blur/occlusion when target_paw <= cur_paw (P0-5)."""
+        if feats.get("PhotoAmt", 0.0) <= 0.0:
             return
-        # Populate any NaN vision features with training medians when moving from 0 -> >0 photos
-        for col in ALL_VISION_COLS:
-            if _is_nan(feats.get(col)):
-                feats[col] = float(self._tp_vision_medians.get(col, 0.5 if col.endswith("_prob") else 37.0))
-        if target_paw is not None:
-            feats["pawpularity_score"] = float(target_paw)
-        feats["photo_blur_prob"] = min(0.04, float(feats["photo_blur_prob"])) if not _is_nan(feats.get("photo_blur_prob")) else 0.04
-        feats["photo_occlusion_prob"] = min(0.06, float(feats["photo_occlusion_prob"])) if not _is_nan(feats.get("photo_occlusion_prob")) else 0.06
-        feats["photo_eyes_prob"] = max(0.88, float(feats["photo_eyes_prob"])) if not _is_nan(feats.get("photo_eyes_prob")) else 0.88
-        feats["photo_face_prob"] = max(0.92, float(feats["photo_face_prob"])) if not _is_nan(feats.get("photo_face_prob")) else 0.92
-        feats["photo_cv_sharpness"] = max(5.8, float(feats["photo_cv_sharpness"])) if not _is_nan(feats.get("photo_cv_sharpness")) else 5.8
+        feats["pawpularity_score"] = float(target_paw)
+        if target_paw > cur_paw:
+            # Scale improvement proportionally to quality uplift; never mutate when lowering/holding quality
+            gain_frac = min(1.0, (target_paw - cur_paw) / 30.0)
+            if not _is_nan(feats.get("photo_blur_prob")):
+                feats["photo_blur_prob"] = float(feats["photo_blur_prob"] * (1.0 - 0.5 * gain_frac))
+            if not _is_nan(feats.get("photo_occlusion_prob")):
+                feats["photo_occlusion_prob"] = float(feats["photo_occlusion_prob"] * (1.0 - 0.5 * gain_frac))
 
     def score_pet(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Score a pet and compute strictly constrained modifiable counterfactual uplift."""
+        """Score a pet and run strictly isolated, immutable-locked counterfactual simulations (P0-4 & P0-5)."""
         t0 = time.perf_counter()
-        base_feats = self._build_feature_dict(payload)
+        merged = self._hydrate_payload(payload)
+        base_feats = self._build_feature_dict(merged)
         prob, speed_cls, base_val, shap_items = self._predict_single(base_feats)
 
-        # Constrained counterfactual simulation: ONLY modify modifiable levers!
         sim_feats = dict(base_feats)
         changes: dict[str, Any] = {}
         recs: list[dict[str, Any]] = []
 
-        # Determine target modifiable settings (user-selected sliders OR optimal recommended levers)
+        # Determine whether caller passed explicit isolated slider levers vs default preview mode
+        explicit_sim = any(
+            payload.get(k) is not None
+            for k in ("sim_photo_amt", "sim_pawpularity_score", "sim_resolve_unknown_medical", "sim_add_story_and_cta", "sim_fee")
+        )
+
         cur_photos = int(base_feats["PhotoAmt"])
-        target_photos = int(payload["sim_photo_amt"]) if payload.get("sim_photo_amt") is not None else max(cur_photos, 6)
         med_paw = float(self._tp_vision_medians.get("pawpularity_score", 37.0))
         cur_paw_raw = base_feats.get("pawpularity_score")
         cur_paw = med_paw if _is_nan(cur_paw_raw) else float(cur_paw_raw)
-        target_paw = (
-            float(payload["sim_pawpularity_score"])
-            if payload.get("sim_pawpularity_score") is not None
-            else max(cur_paw, 68.0)
-        )
 
+        # 1) Isolated Photo Count Lever
+        target_photos = int(payload["sim_photo_amt"]) if payload.get("sim_photo_amt") is not None else (
+            cur_photos if explicit_sim else max(cur_photos, 6)
+        )
         if target_photos != cur_photos:
             test_f = dict(base_feats)
-            self._apply_photo_upgrade_sync(test_f, target_photos, target_paw=target_paw if cur_photos == 0 else None)
+            self._apply_photo_count_only(test_f, target_photos, cur_photos)
             p_after, _, _, _ = self._predict_single(test_f, include_shap=False, include_speed=False)
-            self._apply_photo_upgrade_sync(sim_feats, target_photos, target_paw=target_paw if cur_photos == 0 else None)
+            self._apply_photo_count_only(sim_feats, target_photos, cur_photos)
             changes["PhotoAmt"] = {"from": cur_photos, "to": target_photos}
             recs.append(
                 {
                     "lever": "PhotoAmt",
-                    "label": "Add Clear Shelter Photos",
+                    "label": "Adjust Shelter Photo Count",
                     "current_value": f"{cur_photos} photos",
                     "target_value": f"{target_photos} photos",
-                    "estimated_risk_drop": round(max(0.0, prob - p_after), 4),
+                    "estimated_risk_delta": round(prob - p_after, 4),
                     "action_tip": "Upload 5-7 varied daylight portraits (front face, eyes visible, playful pose).",
                 }
             )
 
-        if target_photos > 0 and abs(target_paw - cur_paw) >= 1.0:
+        # 2) Isolated Photo Appeal (Pawpularity) Lever
+        if payload.get("sim_pawpularity_score") is not None:
+            target_paw = float(payload["sim_pawpularity_score"])
+            want_paw = abs(target_paw - cur_paw) >= 0.5 and target_photos > 0
+        elif not explicit_sim:
+            target_paw = max(cur_paw, 68.0)
+            want_paw = target_photos > 0 and (target_paw - cur_paw) >= 1.0
+        else:
+            target_paw = cur_paw
+            want_paw = False
+
+        if want_paw:
             test_f = dict(base_feats)
-            self._apply_photo_upgrade_sync(test_f, max(1, cur_photos), target_paw=target_paw)
+            if cur_photos == 0 and target_photos > 0:
+                self._apply_photo_count_only(test_f, target_photos, cur_photos)
+            self._apply_photo_quality_only(test_f, target_paw, cur_paw)
             p_after, _, _, _ = self._predict_single(test_f, include_shap=False, include_speed=False)
-            self._apply_photo_upgrade_sync(sim_feats, target_photos, target_paw=target_paw)
+            self._apply_photo_quality_only(sim_feats, target_paw, cur_paw)
             changes["pawpularity_score"] = {"from": round(cur_paw, 1), "to": round(target_paw, 1)}
             recs.append(
                 {
                     "lever": "pawpularity_score",
-                    "label": "Upgrade Lead Photo Quality",
-                    "current_value": f"{cur_paw:.0f} / 100" if cur_photos > 0 else "No photo yet",
-                    "target_value": f"{target_paw:.0f} / 100",
-                    "estimated_risk_drop": round(max(0.0, prob - p_after), 4),
-                    "action_tip": "Use Photo Clinic Auto-Enhance and remove kennel-bar occlusion.",
+                    "label": "Lead Photo Appeal (Pawpularity)",
+                    "current_value": f"{cur_paw:.1f} / 100" if cur_photos > 0 else "No photo yet",
+                    "target_value": f"{target_paw:.1f} / 100",
+                    "estimated_risk_delta": round(prob - p_after, 4),
+                    "action_tip": "Use Photo Clinic Auto-Enhance and clear eye-level framing.",
                 }
             )
 
-        want_story = bool(payload.get("sim_add_story_and_cta")) or (
-            payload.get("sim_photo_amt") is None
-            and (base_feats["desc_len"] < 260 or base_feats["desc_has_adoption_cta"] < 0.5)
+        # 3) Isolated Story & Bilingual CTA Lever
+        want_story = (
+            bool(payload["sim_add_story_and_cta"])
+            if payload.get("sim_add_story_and_cta") is not None
+            else (not explicit_sim and (base_feats["desc_len"] < 260 or base_feats["desc_has_adoption_cta"] < 0.5))
         )
         if want_story and (
             base_feats["desc_len"] < 420
@@ -1307,7 +1451,7 @@ class FurFundMLEngine:
             or base_feats["desc_has_medical_clarity"] < 0.5
         ):
             enriched_desc = (
-                f"{str(payload.get('description') or '').strip()}\n"
+                f"{str(merged.get('description') or '').strip()}\n"
                 "Friendly, gentle, and affectionate rescue ready for a loving forever home in Malaysia.\n"
                 "Vet checkup, vaccination, and deworming details confirmed. Please WhatsApp or contact us on PetFinder.my to adopt or sponsor care today."
             ).strip()
@@ -1339,14 +1483,17 @@ class FurFundMLEngine:
                     "label": "Complete Bilingual Story & Contact CTA",
                     "current_value": f"{int(base_feats['desc_len'])} chars",
                     "target_value": "450+ chars with story & WhatsApp/adopt CTA",
-                    "estimated_risk_drop": round(max(0.0, prob - p_after), 4),
+                    "estimated_risk_delta": round(prob - p_after, 4),
                     "action_tip": "Include personality traits, vet status, and a clear EN/BM adoption contact line.",
                 }
             )
 
+        # 4) Isolated Resolve Unknown Medical Fields Lever
         cur_unk = int(base_feats["medical_info_unknown_count"])
-        want_resolve_med = bool(payload.get("sim_resolve_unknown_medical")) or (
-            payload.get("sim_photo_amt") is None and cur_unk > 0
+        want_resolve_med = (
+            bool(payload["sim_resolve_unknown_medical"])
+            if payload.get("sim_resolve_unknown_medical") is not None
+            else (not explicit_sim and cur_unk > 0)
         )
         if want_resolve_med and cur_unk > 0:
             test_f = dict(base_feats)
@@ -1360,12 +1507,13 @@ class FurFundMLEngine:
                     "label": "Confirm 'Not Sure' Vet Fields",
                     "current_value": f"{cur_unk} unknown",
                     "target_value": "Verified vet status",
-                    "estimated_risk_drop": round(max(0.0, prob - p_after), 4),
-                    "action_tip": "Sponsor a RM 25–80 basic checkup so adopters aren't deterred by 'Not Sure' status.",
+                    "estimated_risk_delta": round(prob - p_after, 4),
+                    "action_tip": "Confirm vaccination/deworming records so adopters aren't deterred by 'Not Sure' fields.",
                 }
             )
 
-        if payload.get("sim_fee") is not None and abs(float(payload["sim_fee"]) - base_feats["Fee"]) >= 1.0:
+        # 5) Isolated Adoption Fee Lever
+        if payload.get("sim_fee") is not None and abs(float(payload["sim_fee"]) - base_feats["Fee"]) >= 0.5:
             new_fee = float(np.clip(float(payload["sim_fee"]), 0.0, 5000.0))
             test_f = dict(base_feats)
             for target_dict in (test_f, sim_feats):
@@ -1380,35 +1528,42 @@ class FurFundMLEngine:
                     "label": "Transparent Adoption Fee Framing",
                     "current_value": f"RM {base_feats['Fee']:.0f}",
                     "target_value": f"RM {new_fee:.0f}",
-                    "estimated_risk_drop": round(max(0.0, prob - p_after), 4),
+                    "estimated_risk_delta": round(prob - p_after, 4),
                     "action_tip": "Clearly explain that nominal fees cover vaccination & deworming receipts.",
                 }
             )
 
-        # Strictly verify ALL immutable traits (including derived immutable features) were NEVER mutated
+        # Strictly lock ALL 23 immutable biological/clinical features
         locked_immutables = sorted(self.immutable_features | set(IMMUTABLE_FEATURES))
         for imm in locked_immutables:
             if imm in base_feats:
                 sim_feats[imm] = base_feats[imm]
 
         sim_prob, _, _, _ = self._predict_single(sim_feats, include_shap=False, include_speed=False)
+        # Signed risk delta: positive means risk dropped, negative means risk increased
         risk_delta = round(prob - sim_prob, 4)
+        signed_change_pts = round((sim_prob - prob) * 100.0, 2)
         rel_drop = round((risk_delta / max(prob, 1e-4)) * 100.0, 1)
 
+        care_cfg = self.business_formulas.get("care_cost_rm")
         est_rm = estimate_monthly_care_rm(
-            int(payload.get("type", 1)),
-            int(payload.get("maturity_size", 2)),
-            int(payload.get("health", 1)),
-            int(payload.get("quantity", 1)),
+            int(merged.get("type", 1)),
+            int(merged.get("maturity_size", 2)),
+            int(merged.get("health", 1)),
+            int(merged.get("quantity", 1)),
+            int(merged.get("vaccinated", 3)),
+            int(merged.get("dewormed", 3)),
+            int(merged.get("sterilized", 3)),
             base_multiplier=float(payload.get("care_cost_multiplier", 1.0)),
+            formulas=care_cfg,
         )
         priority = round(prob * est_rm, 2)
-        expected_days = float(SPEED_CLASS_DAYS.get(int(speed_cls), round(12.0 + 135.0 * prob, 1)))
+        expected_days = expected_stay_days_for_class(int(speed_cls), self.business_formulas)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         self.pet_latencies_ms.append(elapsed_ms)
 
-        recs.sort(key=lambda r: r["estimated_risk_drop"], reverse=True)
+        recs.sort(key=lambda r: abs(r["estimated_risk_delta"]), reverse=True)
         return {
             "mode": self.mode,
             "latency_ms": elapsed_ms,
@@ -1424,6 +1579,7 @@ class FurFundMLEngine:
                 "baseline_prob": round(prob, 4),
                 "simulated_prob": round(sim_prob, 4),
                 "risk_delta": risk_delta,
+                "signed_change_pts": signed_change_pts,
                 "relative_drop_pct": rel_drop,
                 "immutable_locked": locked_immutables,
                 "modifiable_changes": changes,
@@ -1433,15 +1589,14 @@ class FurFundMLEngine:
         }
 
     # ------------------------------------------------------------------
-    # Real-time Vision Scoring + Auto-Enhance + Shelter Twin Matching
+    # Real-time Vision Scoring + Auto-Enhance + Non-Self Shelter Twin Matching
     # ------------------------------------------------------------------
-    def _infer_vision(self, pil_img: Any, bgr: np.ndarray) -> tuple[float, dict[str, float], np.ndarray, dict[str, float]]:
+    def _infer_vision(self, bgr: np.ndarray) -> tuple[float, dict[str, float], np.ndarray, dict[str, float]]:
         cv_metrics = compute_cv_photo_metrics(bgr)
 
         if self.mode == "live_ml" and self.vision_session is not None:
-            tensor = preprocess_for_onnx(pil_img, size=224)
+            tensor = preprocess_bgr_for_onnx(bgr, size=224)
             outputs = self.vision_session.run(None, {self.vision_input_name: tensor})
-            # Map outputs safely by name or position (pawpularity, diagnostics_logits, embedding)
             out_by_name = dict(zip(self.vision_output_names, outputs))
             paw_arr = out_by_name.get("pawpularity", outputs[0])
             paw_raw = float(np.asarray(paw_arr).ravel()[0])
@@ -1461,19 +1616,19 @@ class FurFundMLEngine:
             emb = emb / norm if norm > 1e-8 else emb
             return round(paw_score, 1), diag_map, emb, cv_metrics
 
-        # Honest OpenCV photographic diagnostics in demo_fallback (genuinely responsive to image pixels!)
-        sharp = cv_metrics["sharpness_laplacian"]
-        bright = cv_metrics["brightness_mean"]
-        contrast = cv_metrics["contrast_rms"]
-        sat = cv_metrics["saturation_mean"]
+        # Honest OpenCV photographic diagnostics in demo_fallback using canonical units
+        sharp = cv_metrics["photo_cv_sharpness"]       # log1p(lap_var)
+        bright = cv_metrics["photo_cv_brightness"]     # [0, 1]
+        contrast = cv_metrics["photo_cv_contrast"]     # [0, 1]
+        sat = cv_metrics["photo_cv_saturation"]        # [0, 1]
         center_ratio = cv_metrics["center_focus_ratio"]
-        edge_d = cv_metrics["edge_density"]
+        edge_d = cv_metrics["photo_cv_edge_density"]
         dark_border = cv_metrics["border_dark_frac"]
-        aspect = cv_metrics["aspect_ratio"]
+        aspect = cv_metrics["photo_cv_aspect_ratio"]
 
-        blur_prob = float(np.clip(1.0 - math.log1p(sharp) / 6.2, 0.04, 0.92))
-        exposure_penalty = abs(bright - 132.0) / 132.0
-        contrast_norm = float(np.clip(contrast / 65.0, 0.0, 1.2))
+        blur_prob = float(np.clip(1.0 - sharp / 6.2, 0.04, 0.92))
+        exposure_penalty = abs(bright - 0.52) / 0.52
+        contrast_norm = float(np.clip(contrast / 0.26, 0.0, 1.2))
         subject_focus = float(np.clip(0.35 + 0.35 * min(center_ratio, 1.5) - 0.35 * dark_border, 0.12, 0.96))
         eyes_prob = float(np.clip(0.30 + 0.45 * (1.0 - blur_prob) + 0.18 * contrast_norm - 0.25 * exposure_penalty, 0.08, 0.95))
         face_prob = float(np.clip(0.45 + 0.35 * subject_focus - 0.20 * blur_prob, 0.15, 0.96))
@@ -1488,7 +1643,7 @@ class FurFundMLEngine:
             "Face": round(face_prob, 4),
             "Near": round(near_prob, 4),
             "Action": round(float(np.clip(0.18 + 0.25 * contrast_norm, 0.08, 0.62)), 4),
-            "Accessory": round(float(np.clip(0.10 + 0.22 * (sat / 180.0), 0.05, 0.55)), 4),
+            "Accessory": round(float(np.clip(0.10 + 0.22 * (sat / 0.7), 0.05, 0.55)), 4),
             "Group": round(float(np.clip(0.12 + 0.20 * max(0.0, edge_d - 0.12), 0.06, 0.48)), 4),
             "Collage": round(collage_prob, 4),
             "Human": round(float(np.clip(0.14 + 0.18 * exposure_penalty, 0.06, 0.45)), 4),
@@ -1511,31 +1666,39 @@ class FurFundMLEngine:
         emb = compute_cv_visual_embedding(bgr, dim=32)
         return paw_score, diag_map, emb, cv_metrics
 
-    def _match_shelter_twins(self, emb: np.ndarray, top_k: int = 3) -> list[dict[str, Any]]:
+    def _match_shelter_twins(
+        self,
+        emb: np.ndarray,
+        top_k: int = 3,
+        exclude_pet_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rank top-K distinct High-Risk Shelter Twins, strictly excluding source pet (P1-3)."""
         if self.twin_embeddings is None or not self.twin_pet_ids:
             return []
         dim = self.twin_embeddings.shape[1]
         q = emb.astype(np.float32).ravel()
         if q.shape[0] != dim:
-            if q.shape[0] > dim:
-                q = q[:dim]
-            else:
-                q = np.pad(q, (0, dim - q.shape[0]))
+            q = q[:dim] if q.shape[0] > dim else np.pad(q, (0, dim - q.shape[0]))
         q_norm = float(np.linalg.norm(q))
         if q_norm > 1e-8:
             q = q / q_norm
 
         sims = self.twin_embeddings @ q
-        top_idx = np.argsort(-sims)[: top_k * 3]
+        top_idx = np.argsort(-sims)[: max(top_k * 4 + 4, 16)]
         matches: list[dict[str, Any]] = []
         seen: set[str] = set()
+        excl = str(exclude_pet_id).strip() if exclude_pet_id else None
+
         for idx in top_idx:
             pid = self.twin_pet_ids[int(idx)]
+            if excl and pid == excl:
+                continue
             if pid in seen or pid not in self.pet_lookup:
                 continue
             row = self.pet_lookup[pid]
             seen.add(pid)
-            sim_val = float(np.clip((float(sims[int(idx)]) + 1.0) / 2.0 if float(sims[int(idx)]) < 0 else float(sims[int(idx)]), 0.15, 0.99))
+            raw_sim = float(sims[int(idx)])
+            sim_val = float(np.clip((raw_sim + 1.0) / 2.0 if raw_sim < 0 else raw_sim, 0.15, 0.99))
             prob = float(row.get("prob_long_stay", 0.5))
             matches.append(
                 {
@@ -1546,12 +1709,12 @@ class FurFundMLEngine:
                     "age": int(row.get("Age", 12)),
                     "state_name": str(row.get("StateName") or "Selangor"),
                     "prob_long_stay": round(prob, 4),
-                    "est_monthly_care_rm": round(float(row.get("est_monthly_care_rm", 180.0)), 2),
+                    "est_monthly_care_rm": round(float(row.get("est_monthly_care_rm", 190.0)), 2),
                     "similarity_score": round(sim_val, 3),
                     "image_url": f"/api/images/{pid}",
                     "recommended_milestone_rm": 25.0,
                     "match_reason": (
-                        f"Matched via {'ONNX multimodal cosine similarity' if self.mode == 'live_ml' else 'visual coat/tone similarity'} "
+                        f"Matched via {'ONNX visual embedding cosine similarity' if self.mode == 'live_ml' else 'visual coat/tone similarity'} "
                         f"with high long-stay risk ({prob * 100:.0f}%)."
                     ),
                 }
@@ -1560,26 +1723,37 @@ class FurFundMLEngine:
                 break
         return matches
 
-    def score_photo(self, raw_bytes: bytes, auto_enhance: bool = False) -> dict[str, Any]:
-        """Run vision inference, optional auto-enhance rescore, and top-3 Shelter Twin matching."""
+    def score_photo(
+        self,
+        raw_bytes: bytes,
+        auto_enhance: bool = False,
+        exclude_pet_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Run vision inference, optional auto-enhance rescore, and top-3 non-self Shelter Twin matching."""
         t0 = time.perf_counter()
         pil_img, bgr = decode_uploaded_image(raw_bytes)
-        paw_score, diag_map, emb, cv_metrics = self._infer_vision(pil_img, bgr)
+        paw_score, diag_map, emb, cv_metrics = self._infer_vision(bgr)
         diagnostics = format_diagnostics_list(diag_map)
-        twins = self._match_shelter_twins(emb, top_k=3)
+        diag_features = {DIAG_COL_BY_NAME[k]: float(v) for k, v in diag_map.items() if k in DIAG_COL_BY_NAME}
+        twins = self._match_shelter_twins(emb, top_k=3, exclude_pet_id=exclude_pet_id)
 
         enhanced_paw: float | None = None
         paw_delta: float | None = None
         enhanced_diag: list[dict[str, Any]] | None = None
+        enhanced_diag_feats: dict[str, float] | None = None
+        enhanced_cv: dict[str, float] | None = None
         enhanced_b64: str | None = None
         notes: list[str] = []
 
         if auto_enhance:
-            enh_pil, enh_bgr, enhanced_b64, notes = auto_enhance_pet_image(pil_img)
-            enh_paw, enh_diag_map, _, _ = self._infer_vision(enh_pil, enh_bgr)
+            _, enh_bgr, enhanced_b64, notes = auto_enhance_pet_image(pil_img)
+            enh_paw, enh_diag_map, _, enhanced_cv = self._infer_vision(enh_bgr)
             enhanced_paw = enh_paw
             paw_delta = round(enh_paw - paw_score, 1)
             enhanced_diag = format_diagnostics_list(enh_diag_map)
+            enhanced_diag_feats = {
+                DIAG_COL_BY_NAME[k]: float(v) for k, v in enh_diag_map.items() if k in DIAG_COL_BY_NAME
+            }
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         self.photo_latencies_ms.append(elapsed_ms)
@@ -1590,113 +1764,95 @@ class FurFundMLEngine:
             "pawpularity_score": paw_score,
             "diagnostics": diagnostics,
             "diagnostics_map": diag_map,
+            "diagnostics_features": diag_features,
             "cv_metrics": cv_metrics,
             "auto_enhanced": auto_enhance,
             "enhanced_pawpularity_score": enhanced_paw,
             "pawpularity_delta": paw_delta,
             "enhanced_diagnostics": enhanced_diag,
+            "enhanced_diagnostics_features": enhanced_diag_feats,
+            "enhanced_cv_metrics": enhanced_cv,
             "enhanced_image_base64": enhanced_b64,
             "enhancement_notes": notes,
             "shelter_twins": twins,
         }
 
     # ------------------------------------------------------------------
-    # Economics & Telemetry
+    # Honest Measured Telemetry & Economics (Zero Fabricated ROI — P0-3 & P0-7)
     # ------------------------------------------------------------------
     def get_economics(self, sqlite_wal: bool) -> dict[str, Any]:
-        # If no requests scored yet, run one real warm micro-score so p50/p95 are genuinely measured
-        if not self.pet_latencies_ms and self.featured_pet_ids:
-            sample = self.pet_lookup.get(self.featured_pet_ids[0], {})
-            if sample:
-                self.score_pet(
-                    {
-                        "type": int(sample.get("Type", 1)),
-                        "age": int(sample.get("Age", 18)),
-                        "breed1": int(sample.get("Breed1", 307)),
-                        "photo_amt": int(sample.get("PhotoAmt", 1)),
-                        "description": str(sample.get("Description", "")),
-                    }
-                )
-
-        if not self.photo_latencies_ms and self.featured_pet_ids:
-            for pid in self.featured_pet_ids:
-                row = self.pet_lookup.get(pid, {})
-                img_p = resolve_pet_image_path(self.data_dir, pid, relpath=str(row.get("primary_image_relpath") or ""))
-                if img_p is not None:
-                    try:
-                        self.score_photo(img_p.read_bytes(), auto_enhance=False)
-                        break
-                    except Exception:
-                        pass
-
-        pet_arr = np.array(list(self.pet_latencies_ms), dtype=np.float64) if self.pet_latencies_ms else np.array([2.5])
-        photo_arr = np.array(list(self.photo_latencies_ms), dtype=np.float64) if self.photo_latencies_ms else np.array([0.0])
+        # Report strictly real measured latency samples (None when no live calls recorded yet!)
+        pet_arr = np.array(list(self.pet_latencies_ms), dtype=np.float64) if self.pet_latencies_ms else None
+        photo_arr = np.array(list(self.photo_latencies_ms), dtype=np.float64) if self.photo_latencies_ms else None
 
         proc = psutil.Process()
         rss_mb = round(proc.memory_info().rss / (1024.0 * 1024.0), 1)
         uptime_s = round(time.monotonic() - self.start_time, 1)
 
-        vps_monthly_usd = 4.50
+        # Realistic cited VPS default: DigitalOcean $6/mo 1 GiB RAM / 1 vCPU droplet (noting $4/mo 512 MiB minimal tier)
+        vps_monthly_usd = 6.00
+        vps_min_tier_usd = 4.00
         myr_per_usd = 4.45
+        payment_fee_pct = 2.5
+        avg_donation_rm = 25.0
         vps_monthly_rm = round(vps_monthly_usd * myr_per_usd, 2)
-        listings_per_mo_capacity = 100000
-        cost_per_1k_listings_usd = round((vps_monthly_usd / listings_per_mo_capacity) * 1000.0, 4)
+        net_donation_rm = round(avg_donation_rm * (1.0 - payment_fee_pct / 100.0), 2)
+        breakeven_pledges = int(math.ceil(vps_monthly_rm / max(0.01, net_donation_rm)))
 
-        cv_metrics = self.manifest.get("cv_metrics") or self.manifest.get("metrics") or {}
+        cv_metrics = self.manifest.get("cv_metrics") or {}
         gates = self.manifest.get("gates") or {}
         cpu_benchmark = self.manifest.get("cpu_benchmark") or {}
 
-        swapguard_passed = gates.get(
-            "swapguard_pass",
-            self.manifest.get("swapguard_passed", None if self.mode != "live_ml" else True),
-        )
-        counterfactual_passed = gates.get(
-            "counterfactual_guard_pass",
-            self.manifest.get("counterfactual_guard_passed", None if self.mode != "live_ml" else True),
-        )
-        paw_swapguard_passed = gates.get(
-            "pawpularity_swapguard_pass",
-            self.manifest.get("pawpularity_swapguard_passed"),
-        )
-        rescuer_zero_leakage = gates.get(
-            "rescuer_zero_leakage",
-            True if self.mode == "live_ml" else None,
-        )
-        all_gates_pass = gates.get(
-            "all_gates_pass",
-            bool(swapguard_passed and counterfactual_passed) if self.mode == "live_ml" else None,
-        )
+        # Explicit tri-state gate reporting (True / False / None — NEVER default to True!)
+        def _tri_gate(key: str) -> bool | None:
+            val = gates.get(key)
+            return val if isinstance(val, bool) else None
+
+        swapguard_passed = _tri_gate("swapguard_pass")
+        counterfactual_passed = _tri_gate("counterfactual_guard_pass")
+        paw_swapguard_passed = _tri_gate("pawpularity_swapguard_pass")
+        rescuer_zero_leakage = _tri_gate("rescuer_zero_leakage")
+        all_gates_pass = _tri_gate("all_gates_pass")
 
         cv_audit = {
-            "status": "verified_from_manifest" if self.mode == "live_ml" else "awaiting_ml_release_bundle",
+            "status": (
+                "verified_from_manifest"
+                if (self.mode == "live_ml" and all_gates_pass is True)
+                else ("verification_failed" if self.manifest else "awaiting_ml_release_bundle")
+            ),
             "fold_scheme": "Frozen 5-Fold GroupKFold by RescuerID (0 leaked rescuers)",
-            "frozen_folds_sha256": self.manifest.get("frozen_folds_sha256", "9b3038c6c9d4ab33"),
-            "pawpularity_folds_sha256": self.manifest.get("pawpularity_folds_sha256", "912c799e76332b2f"),
+            "frozen_folds_sha256": self.manifest.get("frozen_folds_sha256"),
+            "pawpularity_folds_sha256": self.manifest.get("pawpularity_folds_sha256"),
             "swapguard_passed": swapguard_passed,
             "counterfactual_guard_passed": counterfactual_passed,
             "pawpularity_swapguard_passed": paw_swapguard_passed,
             "rescuer_zero_leakage": rescuer_zero_leakage,
             "all_gates_pass": all_gates_pass,
-            "roc_auc": cv_metrics.get("roc_auc", self.manifest.get("roc_auc")),
-            "pr_auc": cv_metrics.get("pr_auc", self.manifest.get("pr_auc")),
-            "qwk": cv_metrics.get("qwk", self.manifest.get("qwk")),
-            "brier": cv_metrics.get("brier", self.manifest.get("brier")),
-            "ece": cv_metrics.get("ece", self.manifest.get("ece")),
-            "immutable_roc_auc": cv_metrics.get("immutable_roc_auc", self.manifest.get("immutable_roc_auc")),
-            "modifiable_lift_roc_auc": cv_metrics.get("modifiable_lift_roc_auc", self.manifest.get("modifiable_lift_roc_auc")),
-            "modifiable_lift_roc_ci95": cv_metrics.get("modifiable_lift_roc_ci95", self.manifest.get("modifiable_lift_roc_ci95")),
-            "pawpularity_rmse": cv_metrics.get("pawpularity_rmse", self.manifest.get("pawpularity_rmse")),
-            "pawpularity_pearson_r": cv_metrics.get("pawpularity_pearson_r", self.manifest.get("pawpularity_pearson_r")),
-            "diag_mean_auc": cv_metrics.get("diag_mean_auc", self.manifest.get("diag_mean_auc")),
+            "roc_auc": cv_metrics.get("roc_auc"),
+            "pr_auc": cv_metrics.get("pr_auc"),
+            "qwk": cv_metrics.get("qwk"),
+            "brier": cv_metrics.get("brier"),
+            "ece": cv_metrics.get("ece"),
+            "immutable_roc_auc": cv_metrics.get("immutable_roc_auc"),
+            "modifiable_lift_roc_auc": cv_metrics.get("modifiable_lift_roc_auc"),
+            "modifiable_lift_roc_ci95": cv_metrics.get("modifiable_lift_roc_ci95"),
+            "live_surrogate_roc_auc": cv_metrics.get("live_surrogate_roc_auc"),
+            "pawpularity_rmse": cv_metrics.get("pawpularity_rmse"),
+            "pawpularity_onnx_rmse": cv_metrics.get("pawpularity_onnx_rmse"),
+            "pawpularity_pytorch_rmse": cv_metrics.get("pawpularity_pytorch_rmse"),
+            "pawpularity_pearson_r": cv_metrics.get("pawpularity_pearson_r"),
+            "diag_mean_auc": cv_metrics.get("diag_mean_auc"),
+            "vision_eval_label": cv_metrics.get("vision_eval_label") or "5-fold CV vision evaluation",
         }
 
         return {
             "mode": self.mode,
+            "live_ml_failure_reason": self.live_ml_failure_reason,
             "latency_ms": {
-                "pet_score_p50": round(float(np.percentile(pet_arr, 50)), 2),
-                "pet_score_p95": round(float(np.percentile(pet_arr, 95)), 2),
-                "photo_score_p50": round(float(np.percentile(photo_arr, 50)), 2),
-                "photo_score_p95": round(float(np.percentile(photo_arr, 95)), 2),
+                "pet_score_p50": round(float(np.percentile(pet_arr, 50)), 2) if pet_arr is not None else None,
+                "pet_score_p95": round(float(np.percentile(pet_arr, 95)), 2) if pet_arr is not None else None,
+                "photo_score_p50": round(float(np.percentile(photo_arr, 50)), 2) if photo_arr is not None else None,
+                "photo_score_p95": round(float(np.percentile(photo_arr, 95)), 2) if photo_arr is not None else None,
                 "pet_samples": int(len(self.pet_latencies_ms)),
                 "photo_samples": int(len(self.photo_latencies_ms)),
             },
@@ -1704,16 +1860,24 @@ class FurFundMLEngine:
             "bundle_mb": self.bundle_mb,
             "catalog_count": int(len(self.catalog_df)),
             "hosting_economics": {
-                "vps_tier": "Single-Process 1-2 vCPU / 1-2 GB RAM Linux VPS (Docker + Nginx + Let's Encrypt)",
+                "vps_tier": "1 vCPU / 1 GiB RAM Linux VPS ($6/mo DigitalOcean; $4/mo 512 MiB minimal tier)",
                 "vps_monthly_usd": vps_monthly_usd,
+                "vps_min_tier_usd": vps_min_tier_usd,
+                "myr_per_usd": myr_per_usd,
                 "vps_monthly_rm": vps_monthly_rm,
                 "gpu_monthly_usd": 0.0,
                 "per_request_ml_cost_usd": 0.0,
-                "cloud_llm_wrapper_compare_monthly_usd": 180.0,
-                "cost_per_1000_listings_usd": cost_per_1k_listings_usd,
-                "breakeven_single_rm25_pledges_per_month": 1,
-                "expected_monthly_fundraising_lift_rm": 4200.0,
-                "roi_multiple": round(4200.0 / max(1.0, vps_monthly_rm), 1),
+                "default_assumptions": {
+                    "monthly_listings": 5000,
+                    "vps_monthly_usd": vps_monthly_usd,
+                    "myr_per_usd": myr_per_usd,
+                    "payment_fee_pct": payment_fee_pct,
+                    "avg_donation_rm": avg_donation_rm,
+                    "assumed_monthly_donors": 40,
+                },
+                "net_donation_after_fee_rm": net_donation_rm,
+                "breakeven_pledges_per_month": breakeven_pledges,
+                "cost_per_1000_listings_at_5k_usd": round((vps_monthly_usd / 5000.0) * 1000.0, 4),
             },
             "cv_audit": cv_audit,
             "cpu_benchmark": cpu_benchmark,

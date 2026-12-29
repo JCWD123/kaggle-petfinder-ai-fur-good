@@ -19,7 +19,7 @@ import {
 export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor', navigate }) {
   const [activeTab, setActiveTab] = useState(initialTab === 'glowup' ? 'glowup' : 'sponsor')
 
-  // Tab A: Sponsor an Invisible Pet
+  // Tab A: Sponsor an Invisible Pet (honest risk_per_100rm ranking — P0-6)
   const [pets, setPets] = useState([])
   const [glowSamples, setGlowSamples] = useState([])
   const [selectedPet, setSelectedPet] = useState(null)
@@ -31,7 +31,7 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
   const [campaignsData, setCampaignsData] = useState(null)
   const [sponsorError, setSponsorError] = useState('')
 
-  // Tab B: Glow-Up for Charity
+  // Tab B: Glow-Up for Charity (non-self Shelter Twins — P1-3)
   const [glowPetName, setGlowPetName] = useState('Mochi')
   const [glowImageUrl, setGlowImageUrl] = useState('')
   const [glowResult, setGlowResult] = useState(null)
@@ -60,13 +60,17 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
   useEffect(() => {
     refreshCampaigns()
     api
-      .getPets({ sort_by: 'funding_priority', min_risk: 0.45, limit: 12 })
+      .getPets({ sort_by: 'risk_per_rm', min_risk: 0.45, limit: 12 })
       .then((res) => {
         const list = res.items || []
         const featured = (res.featured_examples || []).filter((p) => p.has_image)
         const photoFallback = list.filter((p) => p.has_image)
         setPets(list)
-        setGlowSamples([...featured, ...photoFallback].filter((p, i, arr) => arr.findIndex((x) => x.pet_id === p.pet_id) === i).slice(0, 3))
+        setGlowSamples(
+          [...featured, ...photoFallback]
+            .filter((p, i, arr) => arr.findIndex((x) => x.pet_id === p.pet_id) === i)
+            .slice(0, 3)
+        )
         const targetId = initialPetId || photoFallback[0]?.pet_id || list[0]?.pet_id
         if (targetId) selectPetForSponsor(targetId)
       })
@@ -115,7 +119,12 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
       } else if (samplePet) {
         setGlowPetName(samplePet.name)
         setGlowImageUrl(samplePet.image_url)
-        const res = await api.scorePhoto({ samplePetId: samplePet.pet_id, autoEnhance: true })
+        // Exclude source sample pet so matched Shelter Twins are strictly 3 distinct shelter animals (P1-3)
+        const res = await api.scorePhoto({
+          samplePetId: samplePet.pet_id,
+          excludePetId: samplePet.pet_id,
+          autoEnhance: true,
+        })
         setGlowResult(res)
       }
     } catch (err) {
@@ -187,7 +196,6 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
 
   return (
     <div className="space-y-6">
-      {/* Header & Loop 3 Tab Switcher */}
       <section className="editorial-card p-6">
         <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
@@ -200,38 +208,38 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
             </h1>
           </div>
 
-          <div className="inline-flex rounded-xl border border-hairline bg-canvas p-1">
+          <div className="flex flex-wrap rounded-xl border border-hairline bg-canvas p-1 gap-1">
             <button
               type="button"
               onClick={() => setActiveTab('sponsor')}
-              className={`rounded-lg px-4 py-2 text-xs font-bold transition-colors ${
+              className={`flex-1 sm:flex-none rounded-lg px-3 py-2 text-xs font-bold transition-colors ${
                 activeTab === 'sponsor' ? 'bg-terracotta text-white' : 'text-ink-secondary hover:text-ink'
               }`}
             >
-              Tab A · Sponsor an Invisible Pet
+              Tab A · Sponsor Pet
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('glowup')}
-              className={`rounded-lg px-4 py-2 text-xs font-bold transition-colors ${
+              className={`flex-1 sm:flex-none rounded-lg px-3 py-2 text-xs font-bold transition-colors ${
                 activeTab === 'glowup' ? 'bg-forest text-white' : 'text-ink-secondary hover:text-ink'
               }`}
             >
-              Tab B · Glow-Up for Charity
+              Tab B · Glow-Up Charity
             </button>
           </div>
         </div>
       </section>
 
-      {/* TAB A: ITEMIZED MICRO-SPONSORSHIP */}
       {activeTab === 'sponsor' ? (
         <div className="grid gap-6 lg:grid-cols-12 items-start">
-          {/* Left: High Risk-Reduction-per-RM Pet Picker */}
+          {/* Left: Documented Risk Exposure per RM 100/mo Care */}
           <div className="editorial-card p-5 space-y-4 lg:col-span-5">
             <div>
-              <h2 className="font-serif text-lg font-bold text-ink">Highest Risk-Reduction per RM</h2>
-              <p className="text-xs text-ink-secondary">
-                Select an overlooked shelter animal to fund itemized vet &amp; boarding care.
+              <h2 className="font-serif text-lg font-bold text-ink">Highest Long-Stay Risk per RM 100/mo Care</h2>
+              <p className="text-xs text-ink-secondary break-words">
+                Ranked transparently by <span className="font-mono break-all">P(long-stay) / (RM care / 100)</span> so small
+                micro-gifts cover high-risk shelter care bills first.
               </p>
             </div>
             <div className="space-y-2.5 max-h-[580px] overflow-y-auto pr-1">
@@ -261,11 +269,11 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                         </span>
                       </div>
                       <div className="truncate text-xs text-ink-secondary">
-                        {p.breed_name} · {p.age} mo · {p.state_name}
+                        {p.breed_name} · {p.age} mo · RM {p.est_monthly_care_rm.toFixed(0)}/mo
                       </div>
                       <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-forest">
-                          Uplift -{Math.round(p.modifiable_uplift_potential * 100)} pts
+                        <span className="font-mono text-forest font-semibold">
+                          Risk/RM100: {Number(p.risk_per_100rm || 0).toFixed(2)}
                         </span>
                         <span className="font-mono text-ink-secondary tabular-nums">
                           RM {p.funded_rm.toFixed(0)} / RM {p.goal_rm.toFixed(0)}
@@ -278,7 +286,7 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
             </div>
           </div>
 
-          {/* Right: Itemized Milestone Cards + Impact Receipt + SQLite WAL Ledger */}
+          {/* Right: Itemized Shelter Bill Milestones (No Unvalidated Clinical Claims — P0-6) */}
           <div className="space-y-5 lg:col-span-7">
             {sponsorError && (
               <div className="rounded-xl border border-urgent/30 bg-urgent/10 p-3 text-xs text-urgent">
@@ -298,12 +306,17 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="font-serif text-2xl font-bold text-ink">{selectedPet.name}</h2>
                       <span className="rounded-full bg-urgent/12 px-2.5 py-0.5 font-mono text-xs font-bold text-urgent">
-                        {Math.round(selectedPet.prob_long_stay * 100)}% Long-Stay Risk
+                        {Math.round(selectedPet.prob_long_stay * 100)}% ML Long-Stay Risk
                       </span>
                     </div>
                     <p className="text-xs text-ink-secondary">
                       {selectedPet.breed_name} ({selectedPet.type_name}) · {selectedPet.age} months ·{' '}
-                      {selectedPet.state_name} · Est. Care RM {selectedPet.est_monthly_care_rm.toFixed(0)}/mo
+                      {selectedPet.state_name} · Est. Shelter Care RM {selectedPet.est_monthly_care_rm.toFixed(0)}/mo
+                    </p>
+                    <p className="text-[11px] text-forest font-medium">
+                      Separate ML Listing-Quality Uplift Potential: -
+                      {Math.round(selectedPet.modifiable_uplift_potential * 100)} pts from photo/story improvements
+                      (distinct from clinical vet expenses below).
                     </p>
                     <div className="pt-2">
                       <div className="flex justify-between text-xs mb-1">
@@ -324,7 +337,6 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                   </div>
                 </div>
 
-                {/* Donor Details */}
                 <div className="grid gap-3 sm:grid-cols-2 border-t border-hairline pt-4">
                   <label className="block">
                     <span className="mb-1 block text-xs font-semibold text-ink-secondary">Your Name (for Receipt)</span>
@@ -346,7 +358,7 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                   </label>
                 </div>
 
-                {/* 4 Itemized Malaysian RM Milestones */}
+                {/* 4 Itemized Malaysian RM Care Bills */}
                 <div className="grid gap-3 sm:grid-cols-2">
                   {selectedDetail.milestones.map((m) => (
                     <div
@@ -369,9 +381,7 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                       </div>
 
                       <div className="mt-4 flex items-center justify-between gap-2 border-t border-hairline pt-3">
-                        <span className="text-[11px] font-semibold text-forest">
-                          Est. -{m.risk_reduction_pct}% stay risk
-                        </span>
+                        <span className="text-[11px] font-semibold text-ink-secondary">{m.care_scope}</span>
                         <button
                           type="button"
                           disabled={pledgingId === m.id}
@@ -392,7 +402,6 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
               </div>
             )}
 
-            {/* Transparent Impact Receipt Card */}
             {latestReceipt && (
               <div className="editorial-card border-forest/40 bg-forest/6 p-5 space-y-3">
                 <div className="flex items-center justify-between">
@@ -406,7 +415,7 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                 </div>
                 <div className="grid gap-2 text-xs sm:grid-cols-3 bg-surface rounded-xl border border-hairline p-3.5">
                   <div>
-                    <span className="text-ink-secondary block">Pet &amp; Milestone</span>
+                    <span className="text-ink-secondary block">Pet &amp; Itemized Bill</span>
                     <strong className="text-ink">
                       {latestReceipt.pet_name} · {latestReceipt.milestone_label}
                     </strong>
@@ -424,16 +433,15 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
               </div>
             )}
 
-            {/* Live Community Pledge & Campaign Ledger */}
             {campaignsData && (
               <div className="editorial-card p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-serif text-base font-bold text-ink">Live Shelter Pledge Ledger (SQLite WAL)</h3>
                   <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
-                    <span className="text-forest font-bold">
-                      Total RM {campaignsData.total_pledged_rm.toFixed(2)}
+                    <span className="text-forest font-bold">Total RM {campaignsData.total_pledged_rm.toFixed(2)}</span>
+                    <span className="text-ink-secondary">
+                      {campaignsData.total_pledges} receipts · {campaignsData.unique_pets_funded} pets
                     </span>
-                    <span className="text-ink-secondary">{campaignsData.total_pledges} receipts</span>
                   </div>
                 </div>
                 {campaignsData.recent_pledges.length === 0 ? (
@@ -462,15 +470,13 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
           </div>
         </div>
       ) : (
-        /* TAB B: GLOW-UP FOR CHARITY + SHELTER TWIN MATCHING */
         <div className="grid gap-6 lg:grid-cols-12 items-start">
-          {/* Left: Upload / Zero-Upload Sample Picker + PWYW Unlock */}
           <div className="editorial-card p-6 space-y-5 lg:col-span-5">
             <div>
               <h2 className="font-serif text-xl font-bold text-ink">Glow-Up Your Pet for Charity</h2>
               <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
                 Score your pet&rsquo;s photo for free, create a collectible Glow-Up card, and optionally donate RM 5–10
-                to unlock HD export + meet your pet&rsquo;s <strong>High-Risk Shelter Twins</strong>!
+                to unlock HD export + meet 3 distinct <strong>High-Risk Shelter Twins</strong>!
               </p>
             </div>
 
@@ -505,28 +511,23 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
               </button>
             </div>
 
-            {/* Zero-Upload Instant Judge Samples */}
             <div className="space-y-2 border-t border-hairline pt-4">
               <div className="text-xs font-bold uppercase tracking-wide text-ink-secondary">
                 Or Try Instantly Without Uploading (Real Samples)
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {glowSamples.map((sample) => (
-                    <button
-                      key={sample.pet_id}
-                      type="button"
-                      disabled={glowLoading}
-                      onClick={() => runGlowUp({ samplePet: sample })}
-                      className="rounded-xl border border-hairline bg-canvas p-1.5 text-left hover:border-forest"
-                    >
-                      <img
-                        src={sample.image_url}
-                        alt={sample.name}
-                        className="h-16 w-full rounded-lg object-cover"
-                      />
-                      <div className="mt-1 truncate text-[11px] font-bold text-ink">{sample.name}</div>
-                    </button>
-                  ))}
+                  <button
+                    key={sample.pet_id}
+                    type="button"
+                    disabled={glowLoading}
+                    onClick={() => runGlowUp({ samplePet: sample })}
+                    className="rounded-xl border border-hairline bg-canvas p-1.5 text-left hover:border-forest"
+                  >
+                    <img src={sample.image_url} alt={sample.name} className="h-16 w-full rounded-lg object-cover" />
+                    <div className="mt-1 truncate text-[11px] font-bold text-ink">{sample.name}</div>
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -534,7 +535,6 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
               <div className="rounded-xl border border-urgent/30 bg-urgent/10 p-3 text-xs text-urgent">{glowError}</div>
             )}
 
-            {/* PWYW Micro-Donation Box */}
             {glowResult && (
               <div className="rounded-2xl border border-terracotta/30 bg-terracotta/8 p-4 space-y-3">
                 <div className="flex items-center gap-2 text-sm font-bold text-ink">
@@ -576,7 +576,6 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
             )}
           </div>
 
-          {/* Right: Collectible Card Preview + Top-3 High-Risk Shelter Twins */}
           <div className="space-y-5 lg:col-span-7">
             {glowResult ? (
               <>
@@ -607,14 +606,13 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                     <h3 className="font-serif text-xl font-bold text-ink">Collectible Glow-Up Ready!</h3>
                     <p className="text-xs leading-relaxed text-ink-secondary">
                       Scored in <strong className="font-mono text-ink">{glowResult.latency_ms} ms</strong> on CPU with
-                      zero GPU hosting fees. {hdUnlocked ? 'HD export unlocked — thank you for giving!' : 'Download standard SVG free, or give RM 5–10 to unlock HD PNG + charity receipt.'}
+                      zero GPU hosting fees.{' '}
+                      {hdUnlocked
+                        ? 'HD export unlocked — thank you for giving!'
+                        : 'Download standard SVG free, or give RM 5–10 to unlock HD PNG + charity receipt.'}
                     </p>
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => downloadGlowCard('svg')}
-                        className="btn-secondary text-xs py-2"
-                      >
+                      <button type="button" onClick={() => downloadGlowCard('svg')} className="btn-secondary text-xs py-2">
                         <Download className="h-3.5 w-3.5" />
                         Free Card (SVG)
                       </button>
@@ -632,22 +630,22 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                       <div className="rounded-xl border border-forest/30 bg-forest/10 p-3 text-xs text-forest">
                         <div className="flex items-center gap-1.5 font-bold">
                           <CheckCircle2 className="h-4 w-4" />
-                          <span>Receipt {glowReceipt.receipt_id} · RM {glowReceipt.amount_rm.toFixed(2)} saved</span>
+                          <span>
+                            Receipt {glowReceipt.receipt_id} · RM {glowReceipt.amount_rm.toFixed(2)} saved
+                          </span>
                         </div>
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* Top-3 High-Risk Shelter Twins */}
                 <div className="editorial-card p-6 space-y-4">
                   <div>
                     <h3 className="font-serif text-xl font-bold text-ink">
                       Meet {glowPetName}&rsquo;s Top-3 High-Risk Shelter Twins
                     </h3>
                     <p className="text-xs text-ink-secondary">
-                      Matched via visual embedding cosine similarity against Malaysia&rsquo;s most overlooked shelter
-                      pets.
+                      Matched via visual embedding cosine similarity (strictly excluding source pet).
                     </p>
                   </div>
                   <div className="grid gap-4 sm:grid-cols-3">
