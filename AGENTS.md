@@ -1,7 +1,7 @@
 # AGENTS — PetFinder.my: AI Fur Good Hackathon (`D:\kaggle-petfinder-ai-fur-good`)
 
 ## Mandatory Session Startup (Read First!)
-- Read **`HANDOFF.md`** before designing features, training models, or building the web app.
+- Read **`HANDOFF.md`** and **`APP_ARCHITECTURE_GUIDE.md`** before designing features, training models, or building the web app.
 - Global workstation conventions (Python runtimes, Kaggle API, Orca worktree/PR/Tag hygiene) live in `C:\Users\HP\.agents\skills\aegis-ml-research\SKILL.md`.
 
 ## Competition Context & Judging Rubric
