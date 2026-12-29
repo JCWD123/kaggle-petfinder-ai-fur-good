@@ -18,7 +18,7 @@
     "allow_shared_gpu": false
   },
   "cloud_target": {
-    "platform": "Local RTX 4080 + Optional Colab L4 (2.73 CU/h) + Low-Cost Web Demo Hosting (HF Spaces / Cloudflare / Vercel / Streamlit)",
+    "platform": "Local RTX 4080 offline distillation -> Docker + Nginx/Let's Encrypt on own VPS (first) + Optional HF Spaces CPU Basic later",
     "competition": "petfinder-ai-fur-good",
     "kaggle_account": "birdinfuture",
     "deadline_utc": "2027-02-28T23:59:59Z",
