@@ -26,12 +26,18 @@
    - Fail-closed 3-gate evaluator: `eval/eval_gate.py` (Gate 1 Integrity & Group Leakage, Gate 2 Global Derangement SwapGuard, Gate 3 Modifiable-Feature CounterfactualGuard).
    - Product & integration specs locked: `DESIGN.md` (**FurFund Studio** targeting Main Track + Budget Deployment $5k, VPS-first Docker + Nginx/Let's Encrypt deployment) and `MODEL_CONTRACT.md`.
    - Key Stage-1 EDA insights: `PhotoAmt` drops long-stay risk 3.6x (`62.5%` at 0 photos -> `17.4%` at 7+ photos); Mixed-Breed dogs (`34.3%`), adolescent/adult 7m–3y pets (`42.6–42.8%`), injured pets (`35.6–41.2%`), multi-pet litters (`33.6–37.3%`), and outer states (`33.6–42.7%`) face the steepest funding gap; **Age–Sterilization Simpson's Paradox** identified and guarded via strict Immutable vs. Modifiable feature separation.
-3. **Stage 2 — Parallel Orca Child Worktrees (`--no-parent` / `new-top-level`)**:
-   - **`pf-ml-models`**: Dual-dataset ML pipeline (`pawpularity_vision.onnx` `<10 MB` + `RescuerID` 5-Fold LightGBM + exact TreeSHAP counterfactual engine + precomputed `shelter_catalog.parquet` + `twin_index.npz`), verified by `eval/eval_gate.py` and logged in `experiments/*.json`.
-   - **`pf-webapp`**: FurFund Studio (`FastAPI + ONNX/LightGBM + SQLite WAL + React/Vite/Tailwind` per `DESIGN.md` & `MODEL_CONTRACT.md`), Docker + Nginx/Let's Encrypt VPS deployment pack, `pytest` contract tests + headless browser E2E smoke checks.
-   - **Red-Team Reviewer & `pf-submission`**: Audit against `REVIEW_CHECKLIST.md` (`SHIP`), then public reproducible Kaggle Notebook + `<= 1,500`-word Writeup + `<= 3`-min Demo Video.
-4. **Stage 3 — Milestone Snapshots**:
-   - Tag key releases (`mvp-ml-v1`, `demo-live-v1`, `final-submission-v1`) and link GitHub PRs via `orca reference add`.
+3. **Stage 2 — Completed & Merged on `main` (`SHIP · 0 P0 / 0 P1`, Tag `mvp-furfund-v1`)**:
+   - **`pf-ml-models` (`72cdf26` merged)**:
+     - Dual-dataset zero-leakage pipeline exported to `D:\kaggle-petfinder-ai-fur-good\artifacts\release\` (**`12.396 MB`** total, all 7 file SHA256s in `manifest.json`; OOF replay parquets preserved in `.local/ml_work/`).
+     - **Model #2 (ViT-Tiny Apache-2.0 -> `5.90 MB` INT8 ONNX, 12% inner-val selection, `B=1` 0.00000000 SwapGuard parity)**: 5-fold ONNX OOF RMSE **`18.82208`**, `r = 0.43576`, 12-diagnostic mean ROC-AUC **`0.87044`** (`SwapGuard PASS r = 0.00453`; PyTorch FP32 OOF RMSE `18.63939`, diag AUC `0.87387`).
+     - **Model #1 (Monotone Multimodal LightGBM, 5-fold `RescuerID` StratifiedGroupKFold, 0 leaked rescuers)**: ROC-AUC **`0.77077`**, PR-AUC **`0.55879`**, QWK **`0.40331`**, Brier **`0.16349`**, ECE **`0.00905`**; modifiable lift **`+0.03724`** over immutable baseline `0.73352` (cluster 95% CI `[0.02639, 0.04631]`, live sentiment surrogate OOF ROC-AUC `0.76962`, `SwapGuard PASS 0.50668`, `CounterfactualGuard PASS 0.66258`).
+     - Zero-PyTorch CPU benchmark: p50 **`26.77 ms`**, p95 **`31.61 ms`**, RSS **`226.5 MB`**.
+   - **`pf-webapp` (`55d6816` merged)**:
+     - Single-process FastAPI + ONNX/LightGBM + SQLite WAL backend + warm editorial 4-page React/Vite/Tailwind SPA (`78.70 kB` gzip) implementing all 3 FurFund Studio loops, strict 5-provider BYOK HTTPS allowlist (no SSRF), fail-closed 7-file SHA256 + 5-gate verification (`FURFUND_REQUIRE_LIVE_ML=true` -> HTTP 503 on broken release), byte-for-byte OpenCV/ONNX/care-cost/stay-day parity, monotone isolated counterfactual sliders, signed SVG/PNG EN/BM cards, atomic multi-pet bundle splits, non-self Shelter Twins, JPEG/PNG/WEBP + 25MP bomb + 10s deadline guards, and VPS Docker + 2-step Nginx/Certbot deploy pack (`deploy/VPS_DEPLOY.md`).
+   - **Independent Red-Team Audit**: Initial Codex (`gpt-6.3-astra`) BLOCK (7 P0 + 7 P1) + partial browser catch (4 edge cases) -> all fixed -> independent re-audit & delta sign-off **`SHIP (0 P0, 0 P1)`**.
+4. **Stage 3 — Next Milestones (VPS Live Demo + Submission Pack)**:
+   - Deploy `main` + `artifacts/release/` + read-only shelter images to user's VPS per `deploy/VPS_DEPLOY.md` (live Docker boot + Certbot HTTPS check -> tag `demo-live-v1`).
+   - Spawn `pf-submission` (`--no-parent`) to produce: Public Reproducible Kaggle Notebook + `<= 1,500`-word Writeup + `<= 3`-min Demo Video script/screenshots -> independent review -> tag `final-submission-v1`.
 
 ---
 

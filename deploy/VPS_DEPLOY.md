@@ -19,7 +19,7 @@ The default `runtime` Docker image contains **only** the backend code and compil
 sudo mkdir -p /srv/furfund/artifacts/release /srv/petfinder-data /var/www/certbot
 ```
 
-Sync the verified release bundle (`~11.8 MB`) and read-only shelter images/CSV metadata from your workstation:
+Sync the verified release bundle (`~12.4 MB`) and read-only shelter images/CSV metadata from your workstation:
 
 ```bash
 # 1) Upload verified ML release bundle (manifest.json + all 7 SHA256-verified artifacts)
@@ -83,7 +83,7 @@ sudo certbot renew --dry-run
 
 Because the default `runtime` image mounts artifacts at runtime (and excludes `artifacts/` and `data/` via `.dockerignore`), do **not** push the raw `runtime` stage to Hugging Face Spaces without artifacts.
 
-Instead, prepare a Space staging directory containing the verified `release/` bundle (`~11.8 MB`) and curated shelter thumbnails, adjust the Space `.dockerignore` to allow `space_bundle/`, and build using the dedicated `standalone-spaces` target in `deploy/Dockerfile`:
+Instead, prepare a Space staging directory containing the verified `release/` bundle (`~12.4 MB`) and curated shelter thumbnails, adjust the Space `.dockerignore` to allow `space_bundle/`, and build using the dedicated `standalone-spaces` target in `deploy/Dockerfile`:
 
 ```bash
 docker build -f deploy/Dockerfile --target standalone-spaces \
