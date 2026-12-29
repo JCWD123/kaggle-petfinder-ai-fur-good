@@ -5,10 +5,14 @@ Writes: submission/furfund_studio_kaggle_notebook.ipynb (nbformat v4)
 
 Design guarantees (red-team verified):
   - Runs cleanly on an isolated Kaggle kernel with ONLY competition inputs mounted (zero repo files required).
-  - Inlines the fail-closed evaluation gates (RescuerID zero-leakage, SwapGuard, CounterfactualGuard, Pawpularity SwapGuard).
-  - Never fails on LF vs CRLF line endings; verifies fold integrity by exact counts, zero rescuer overlap, and target balance.
+  - Inlines strict fail-closed evaluation gates matching eval/eval_gate.py (exact IDs, exact 5 folds,
+    exact LF-normalized SHA256 verification, unclipped finite [0, 1] probability checks, valid speed classes).
+  - Clearly distinguishes the standalone competition-only fast run (21/50-feat tabular+TF-IDF/SVD +
+    12-diag Pawpularity baseline) from the full 23/87-feat multimodal release replay & GPU training.
   - Hydrates COMPLETE feature vectors (zero 49-feature zero-filling) matching the production serving engine identically.
-  - Supports MODE='fast_repro' (default, <60s CPU end-to-end with real 5-fold CV + gates) and MODE='full_train' (GPU ViT-Tiny cache prep + training + export + rediscovery).
+  - In MODE='full_train', fails explicitly if src/ml/ scripts are absent, stages repo files into writable
+    storage, sets child PYTHONPATH to include stage_dir/src, propagates PETFINDER_DATA_DIR, and replays
+    outputs from stage_dir/.local/ml_work and stage_dir/artifacts/release.
 """
 
 from __future__ import annotations
@@ -32,26 +36,24 @@ def build_cells() -> list:
             """# FurFund Studio — Standalone Reproducible ML Pipeline
 **PetFinder.my — AI Fur Good Hackathon (`petfinder-ai-fur-good`)**
 
-This notebook is **100% self-contained** (runs cleanly on a fresh Kaggle kernel with only the competition datasets mounted, and also replays the full verified `furfund-ml-v1.1` release artifacts when present). It reproduces our dual-dataset exploratory analysis, frozen zero-leakage validation splits, Model #2 vision pipeline, Model #1 87-feature monotone LightGBM triage model, exact TreeSHAP & full-feature counterfactual sweeps, fail-closed anti-shortcut gates, and transparent per-1,000-active-user unit economics.
+This notebook supports **two clearly separated execution paths**:
+1. **Standalone Competition-Only Fast Run (`MODE = "fast_repro"`, competition inputs only — zero repo files required)**: Executes in `< 60s` on CPU to verify dual-dataset observational EDA, deterministic zero-leakage 5-fold `RescuerID` StratifiedGroupKFold & Pawpularity StratifiedKFold splits, a CPU 12-diagnostic Pawpularity LightGBM baseline (`RMSE ~20.60`), and `21/50`-feature tabular + TF-IDF/SVD (`16` SVD dims, `9` monotonic constraints, no ViT-Tiny or Google NLP JSONs) LightGBMs (`ROC-AUC ~0.748`) through all inline fail-closed anti-shortcut gates, complete-feature TreeSHAP, and unit-economics math.
+2. **Full 23/87-Feature Multimodal Release Replay & Training**: Replays the verified `furfund-ml-v1.1` release artifacts (when repository files `src/ml/`, `eval/frozen_rescuer_folds.csv`, `eval/frozen_pawpularity_folds.csv`, `artifacts/release/`, and `.local/ml_work/oof_*.parquet` are present), or retrains the full 5-fold ViT-Tiny (`Apache-2.0`) + INT8 ONNX + 87-feature LightGBM pipeline from scratch on GPU when `MODE = "full_train"`.
 
-### Verified Release Metrics (`furfund-ml-v1.1`, All 5 Fail-Closed Gates `PASS`)
+### Verified Full 23/87-Feature Release Metrics (`furfund-ml-v1.1`, All 5 Fail-Closed Gates `PASS`)
 | Component | Validation Split & Protocol | Verified OOF Metrics | Anti-Shortcut Gate |
 | :--- | :--- | :--- | :--- |
-| **Model #2: Multi-Task ViT-Tiny (`Apache-2.0`, 5-Fold INT8 ONNX OOF)** | Frozen 5-fold Pawpularity SKF (`9,912` images, 12% inner-val selection, `B=1` parity `0.00000000`); deployed `5.901 MB` student uses identical ViT-Tiny + QUInt8 quantization (`64-d` embedding) | **RMSE `18.82208`**, MAE `13.9838`, R² `0.16443`, Pearson `r = 0.43576`, 12-diag mean ROC-AUC **`0.87044`** *(5-fold FP32 ref: RMSE `18.63939`, `r = 0.44338`, diag AUC `0.87387`, SwapGuard `r = 0.00381`)* | SwapGuard **PASS** (`r = 0.00453`, `swap_rmse = 23.72443`) |
-| **Model #1: 87-Feat Monotone Multimodal LightGBM** | Frozen 5-fold `RescuerID` StratifiedGroupKFold (`14,993` pets, `5,595` rescuers, `0` leaked rescuers); 15 listing levers monotone (`Fee` unconstrained) | **ROC-AUC `0.77077`**, PR-AUC **`0.55879`**, QWK **`0.40331`**, Brier **`0.16349`**, ECE **`0.00905`** | SwapGuard **PASS** (`swap_roc_auc = 0.50668` in `[0.47, 0.53]`, `swap_qwk = 0.01535`, `<= 0.03`) |
+| **Model #2: Multi-Task ViT-Tiny (`Apache-2.0`, 5-Fold INT8 ONNX OOF)** | Frozen 5-fold Pawpularity SKF (`9,912` images, 12% inner-val selection, `B=1` parity `0.00000000`); shipped `5.901 MB` student uses same ViT-Tiny + QUInt8 quantization (`64-d` embedding) | **RMSE `18.82208`**, MAE `13.9838`, R² `0.16443`, Pearson `r = 0.43576`, 12-diag mean ROC-AUC **`0.87044`** *(5-fold FP32 ref: RMSE `18.63939`, `r = 0.44338`, diag AUC `0.87387`, SwapGuard `r = 0.00381`)* | SwapGuard **PASS** (`r = 0.00453`, `swap_rmse = 23.72443`) |
+| **Model #1: 87-Feat Monotone Multimodal LightGBM** | Frozen 5-fold `RescuerID` StratifiedGroupKFold (`14,993` pets, `5,595` rescuers, `0` leaked rescuers); 15 listing levers monotone (`Fee` unconstrained) | **ROC-AUC `0.77077`**, PR-AUC **`0.55879`**, QWK **`0.40331`**, Brier **`0.16349`**, ECE **`0.00905`** | SwapGuard **PASS** (`swap_roc_auc = 0.50668` in `[0.47, 0.53]`, `abs(swap_qwk) = 0.01535 <= 0.03`) |
 | **Immutable-Only 23-Feat Baseline** | Same frozen 5-fold `RescuerID` SGKF | ROC-AUC `0.73352`, PR-AUC `0.50721`, QWK `0.36174`, Brier `0.17344`, ECE `0.00730` | SwapGuard **PASS** (`0.51111`) |
 | **Modifiable Listing Lift (`Full − Immutable`)** | `RescuerID`-clustered paired bootstrap | **`+0.03724` ROC-AUC** (95% CI `[+0.02639, +0.04631]`), **`+0.05158` PR-AUC** (95% CI `[+0.03508, +0.06739]`), **`+0.04156` QWK** (unrounded OOF diff) | CounterfactualGuard **PASS** (`mod_swapped_roc_auc = 0.66258 <= 0.73352 + 0.005`) |
 | **Live Sentiment Surrogate Parity** | Same frozen 5-fold `RescuerID` SGKF (zero Google NLP JSON at serving) | ROC-AUC **`0.76962`**, QWK **`0.40230`** | Serving parity within `-0.00115` AUC |
 | **Serving Footprint & Multi-Tier Benchmarks** | `12.396 MB` total (`12.387 MB` across 7 SHA256 payloads + `manifest.json`), zero PyTorch runtime | **Offline stage sum**: `26.77 ms` p50 / `31.61 ms` p95 (`3.54 ms` triage + `23.22 ms` 1-pass ONNX/OpenCV/twins, `226.5 MB` RSS). **Live VPS (`sf-us`, 1 vCPU/1 GiB)**: `46.58 ms` p50 triage, `~1.26 s` dual-pass photo+enhance, **`281.8 MB` RSS**. **Workstation WebApp**: `368.8 ms` dual-pass photo, `391.8 MB` RSS. | **`$6/mo` per 1,000 active users** (`RM 26.70/mo`, `$0.00/req`; simulated SQLite pledges in demo) |
-
-> **Execution Modes**:
-> - `MODE = "fast_repro"` (`FAST_KAGGLE_REPRO = True`, default): Runs completely standalone on CPU in `< 60s` — reproduces full EDA, zero-leakage folds, real 5-fold models & all fail-closed anti-shortcut gates (replaying precomputed `furfund-ml-v1.1` OOFs if present, or training real standalone 5-fold LightGBM models + inline gates on a clean Kaggle kernel!), full-feature TreeSHAP + monotone counterfactuals, and unit-economics math.
-> - `MODE = "full_train"` (`FAST_KAGGLE_REPRO = False`): On a GPU runtime (Kaggle T4/P100 or local RTX 4080) with repo scripts available, prepares image caches in writable working storage, propagates `PETFINDER_DATA_DIR`, trains 5-fold ViT-Tiny + INT8 ONNX export + 87-feature LightGBM, and rediscovers generated outputs automatically.
 """
         )
     )
 
-    # 2. Environment, Auto-Path Resolution & Inline Fail-Closed Gate Library
+    # 2. Environment, Auto-Path Resolution, Full-Train Staging & Strict Inline Fail-Closed Gates
     cells.append(
         new_code_cell(
             """import hashlib
@@ -60,6 +62,7 @@ import math
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -70,7 +73,6 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
@@ -89,6 +91,10 @@ from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 _fast_env = os.environ.get("FAST_KAGGLE_REPRO", "1").strip().lower() not in ("0", "false", "no")
 MODE = os.environ.get("FURFUND_NB_MODE", "fast_repro" if _fast_env else "full_train").strip().lower()
 FAST_KAGGLE_REPRO = MODE != "full_train"
+
+# Exact 64-char LF-normalized SHA256 hashes of frozen validation fold CSVs
+EXPECTED_RESCUER_FOLDS_LF_SHA256 = "8a5d367ffaf68b4709aa31b43d9d8cd6867257baf68b412e8a03aaf53ee19df6"
+EXPECTED_PAW_FOLDS_LF_SHA256 = "1ade0f64e360aabb48b401fd7d173e22413dd70e61bf03abb0794e99cc143e26"
 
 
 def resolve_paths() -> dict[str, Path | None]:
@@ -112,9 +118,10 @@ def resolve_paths() -> dict[str, Path | None]:
     ap_dir = next((p for p in ap_candidates if (p / "train" / "train.csv").exists() or (p / "train.csv").exists()), None)
 
     paw_candidates = [
+        Path("/kaggle/input/competitions/petfinder-ai-fur-good/petfinder-pawpularity-score"),
+        Path("/kaggle/input/petfinder-ai-fur-good/petfinder-pawpularity-score"),
         Path("/kaggle/input/petfinder-pawpularity-score"),
         Path("/kaggle/input/competitions/petfinder-pawpularity-score"),
-        Path("/kaggle/input/petfinder-ai-fur-good/petfinder-pawpularity-score"),
         env_data / "petfinder-pawpularity-score",
     ]
     paw_dir = next((p for p in paw_candidates if (p / "train.csv").exists()), None)
@@ -126,7 +133,7 @@ def resolve_paths() -> dict[str, Path | None]:
     release_candidates = [
         Path(os.environ["FURFUND_ARTIFACTS_DIR"]) if os.environ.get("FURFUND_ARTIFACTS_DIR") else None,
         (repo_root / "artifacts" / "release") if repo_root else None,
-        work_root / "release",
+        work_root / "repo_stage" / "artifacts" / "release",
     ]
     if repo_root is not None:
         release_candidates.append(Path(r"D:\\kaggle-petfinder-ai-fur-good\\artifacts\\release"))
@@ -135,7 +142,7 @@ def resolve_paths() -> dict[str, Path | None]:
     ml_work_candidates = [
         Path(os.environ["FURFUND_ML_WORK_DIR"]) if os.environ.get("FURFUND_ML_WORK_DIR") else None,
         (repo_root / ".local" / "ml_work") if repo_root else None,
-        work_root / "ml_work",
+        work_root / "repo_stage" / ".local" / "ml_work",
     ]
     if repo_root is not None:
         ml_work_candidates.append(Path(r"D:\\kaggle-petfinder-ai-fur-good\\.local\\ml_work"))
@@ -152,6 +159,51 @@ def resolve_paths() -> dict[str, Path | None]:
     }
 
 
+def prepare_full_train_stage(
+    repo_root: Path | None,
+    work_root: Path,
+    data_root: Path | None,
+) -> tuple[Path, dict[str, str], Path, Path]:
+    \"\"\"Validate repo training scripts exist, stage into writable dir, and configure child PYTHONPATH.\"\"\"
+    required_scripts = (
+        "src/ml/prep_vision_cache.py",
+        "src/ml/train_pawpularity.py",
+        "src/ml/export_vision_and_extract.py",
+        "src/ml/train_triage.py",
+    )
+    if repo_root is None:
+        raise FileNotFoundError(
+            "MODE='full_train' requires the repository tree (src/ml/, eval/frozen_*.csv). "
+            "Mount or clone the repo and set FURFUND_REPO_ROOT, or use MODE='fast_repro' for standalone competition-only execution."
+        )
+    missing = [rel for rel in required_scripts if not (repo_root / rel).is_file()]
+    if missing:
+        raise FileNotFoundError(f"MODE='full_train' missing required training scripts under {repo_root}: {missing}")
+
+    stage_dir = work_root / "repo_stage"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    for sub in ("src", "eval", "tools"):
+        src_sub = repo_root / sub
+        dst_sub = stage_dir / sub
+        if src_sub.is_dir():
+            shutil.copytree(src_sub, dst_sub, dirs_exist_ok=True)
+
+    stage_ml_work = stage_dir / ".local" / "ml_work"
+    stage_release = stage_dir / "artifacts" / "release"
+    stage_ml_work.mkdir(parents=True, exist_ok=True)
+    stage_release.mkdir(parents=True, exist_ok=True)
+
+    env = os.environ.copy()
+    py_entries = [str(stage_dir / "src"), str(stage_dir)]
+    if env.get("PYTHONPATH"):
+        py_entries.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(py_entries)
+    if data_root is not None:
+        env["PETFINDER_DATA_DIR"] = str(data_root)
+    env["FURFUND_ARTIFACTS_DIR"] = str(stage_release)
+    return stage_dir, env, stage_ml_work, stage_release
+
+
 PATHS = resolve_paths()
 print(f"Execution MODE={MODE} (FAST_KAGGLE_REPRO={FAST_KAGGLE_REPRO})")
 for k, v in PATHS.items():
@@ -160,7 +212,7 @@ assert PATHS["ap_dir"] is not None, "PetFinder Adoption Prediction dataset not f
 
 
 # ---------------------------------------------------------------------------
-# Inline Fail-Closed Evaluation Gates (zero external repo imports required!)
+# Strict Fail-Closed Inline Evaluation Gates (100% parity with eval/eval_gate.py)
 # ---------------------------------------------------------------------------
 PAWPULARITY_DIAG_COLS = [
     "Subject Focus", "Eyes", "Face", "Near", "Action", "Accessory",
@@ -187,26 +239,51 @@ def get_within_fold_derangement(folds: np.ndarray, seed: int = 2026) -> np.ndarr
         idx = np.where(folds_arr == f)[0]
         local_perm = derangement_indices(len(idx), seed=seed + int(f) * 31)
         perm[idx] = idx[local_perm]
-    assert np.all(perm != np.arange(len(folds_arr)))
-    assert np.all(folds_arr[perm] == folds_arr)
+    if not np.all(perm != np.arange(len(folds_arr))) or not np.all(folds_arr[perm] == folds_arr):
+        raise ValueError("Invalid within-fold derangement.")
     return perm
 
 
+def _assert_finite_probs(arr: Any, name: str) -> np.ndarray:
+    a = np.asarray(arr, dtype=float)
+    if not np.all(np.isfinite(a)):
+        raise ValueError(f"Non-finite values in '{name}' (fail-closed).")
+    if float(a.min()) < -1e-6 or float(a.max()) > 1.0 + 1e-6:
+        raise ValueError(f"Probabilities in '{name}' out of [0, 1]: [{a.min()}, {a.max()}] (fail-closed).")
+    return a
+
+
+def _assert_speed_classes(arr: Any, name: str) -> np.ndarray:
+    a = np.asarray(arr)
+    if not np.all(np.isfinite(a)):
+        raise ValueError(f"Non-finite values in '{name}' (fail-closed).")
+    vals = set(np.unique(a).tolist())
+    if not vals.issubset({0, 1, 2, 3, 4}):
+        raise ValueError(f"Invalid AdoptionSpeed classes in '{name}': {sorted(vals)} (fail-closed).")
+    return a.astype(int)
+
+
 def verify_rescuer_folds(folds_df: pd.DataFrame) -> dict[str, int]:
+    \"\"\"Gate 1: Verify exact schema, 14,993 unique pets, exact 5 folds {0..4}, and 0 RescuerID overlap.\"\"\"
     req = {"PetID", "RescuerID", "AdoptionSpeed", "is_long_stay", "fold"}
     missing = req - set(folds_df.columns)
     if missing:
-        raise ValueError(f"Folds missing columns: {sorted(missing)}")
+        raise ValueError(f"Frozen folds missing columns: {sorted(missing)}")
+    if len(folds_df) != 14993:
+        raise ValueError(f"Expected 14,993 rows in rescuer folds, got {len(folds_df)} (fail-closed).")
     if folds_df["PetID"].duplicated().any():
-        raise ValueError("Duplicate PetID in folds.")
+        raise ValueError("Duplicate PetID detected in rescuer folds (fail-closed).")
+    unique_folds = {int(x) for x in folds_df["fold"].unique().tolist()}
+    if unique_folds != {0, 1, 2, 3, 4}:
+        raise ValueError(f"Expected exact 5 folds {{0, 1, 2, 3, 4}}, got {sorted(unique_folds)} (fail-closed).")
     leaked = folds_df.groupby("RescuerID")["fold"].nunique()
     n_leaked = int((leaked > 1).sum())
     if n_leaked > 0:
-        raise ValueError(f"RescuerID leakage detected: {n_leaked} rescuers span multiple folds.")
+        raise ValueError(f"RescuerID leakage detected: {n_leaked} rescuers span multiple folds (fail-closed).")
     return {
         "n_pets": int(len(folds_df)),
         "n_rescuers": int(folds_df["RescuerID"].nunique()),
-        "n_folds": int(folds_df["fold"].nunique()),
+        "n_folds": 5,
         "leaked_rescuers": 0,
     }
 
@@ -260,20 +337,37 @@ def evaluate_petfinder_oof_inline(
     counterfactual_tol: float = 0.005,
     n_boot: int = 300,
 ) -> dict[str, Any]:
+    \"\"\"Strict fail-closed PetFinder OOF gate matching eval/eval_gate.py:336-462.\"\"\"
     fold_audit = verify_rescuer_folds(folds_df)
+    req_cols = {
+        "PetID", "fold", "prob_long_stay", "pred_speed_class",
+        "prob_long_stay_swapped", "pred_speed_class_swapped",
+    }
+    missing = req_cols - set(oof_df.columns)
+    if missing:
+        raise ValueError(f"OOF predictions missing required columns: {sorted(missing)}")
+
     oof = oof_df.copy()
     oof["PetID"] = oof["PetID"].astype(str)
     folds = folds_df.copy()
     folds["PetID"] = folds["PetID"].astype(str)
+
+    if len(oof) != len(folds) or set(oof["PetID"]) != set(folds["PetID"]):
+        raise ValueError(
+            f"PetID mismatch vs frozen folds: oof={len(oof)} vs frozen={len(folds)} (fail-closed)."
+        )
+
     merged = folds.merge(oof, on="PetID", suffixes=("_frozen", "_oof"), validate="one_to_one")
-    assert (merged["fold_frozen"].astype(int) == merged["fold_oof"].astype(int)).all()
+    if not (merged["fold_frozen"].astype(int) == merged["fold_oof"].astype(int)).all():
+        raise ValueError("OOF fold assignments disagree with frozen rescuer folds (fail-closed).")
+
+    p_ls = _assert_finite_probs(merged["prob_long_stay"], "prob_long_stay")
+    p_sw = _assert_finite_probs(merged["prob_long_stay_swapped"], "prob_long_stay_swapped")
+    c_spd = _assert_speed_classes(merged["pred_speed_class"], "pred_speed_class")
+    c_sw = _assert_speed_classes(merged["pred_speed_class_swapped"], "pred_speed_class_swapped")
 
     y_bin = merged["is_long_stay"].to_numpy(dtype=int)
     y_spd = merged["AdoptionSpeed"].to_numpy(dtype=int)
-    p_ls = np.clip(merged["prob_long_stay"].to_numpy(dtype=float), 0.0, 1.0)
-    c_spd = merged["pred_speed_class"].to_numpy(dtype=int)
-    p_sw = np.clip(merged["prob_long_stay_swapped"].to_numpy(dtype=float), 0.0, 1.0)
-    c_sw = merged["pred_speed_class_swapped"].to_numpy(dtype=int)
 
     roc_auc = float(roc_auc_score(y_bin, p_ls))
     pr_auc = float(average_precision_score(y_bin, p_ls))
@@ -304,20 +398,25 @@ def evaluate_petfinder_oof_inline(
     if immutable_oof_df is not None:
         imm = immutable_oof_df.copy()
         imm["PetID"] = imm["PetID"].astype(str)
+        if len(imm) != len(folds) or set(imm["PetID"]) != set(folds["PetID"]):
+            raise ValueError("Immutable baseline OOF PetIDs do not match frozen folds (fail-closed).")
         m_imm = merged[["PetID", "RescuerID"]].merge(
             imm[["PetID", "prob_long_stay", "pred_speed_class"]], on="PetID", validate="one_to_one"
         )
-        p_imm = np.clip(m_imm["prob_long_stay"].to_numpy(dtype=float), 0.0, 1.0)
+        p_imm = _assert_finite_probs(m_imm["prob_long_stay"], "immutable.prob_long_stay")
+        c_imm = _assert_speed_classes(m_imm["pred_speed_class"], "immutable.pred_speed_class")
         imm_roc = float(roc_auc_score(y_bin, p_imm))
         imm_pr = float(average_precision_score(y_bin, p_imm))
-        imm_qwk = float(cohen_kappa_score(y_spd, m_imm["pred_speed_class"].to_numpy(dtype=int), weights="quadratic"))
+        imm_qwk = float(cohen_kappa_score(y_spd, c_imm, weights="quadratic"))
         d_roc, lo_roc, hi_roc = cluster_paired_bootstrap_ci(
             y_bin, p_ls, p_imm, merged["RescuerID"].to_numpy(), roc_auc_score, n_boot=n_boot
         )
         d_pr, lo_pr, hi_pr = cluster_paired_bootstrap_ci(
             y_bin, p_ls, p_imm, merged["RescuerID"].to_numpy(), average_precision_score, n_boot=n_boot
         )
-        p_msw = np.clip(merged["prob_long_stay_mod_swapped"].to_numpy(dtype=float), 0.0, 1.0)
+        if "prob_long_stay_mod_swapped" not in merged.columns:
+            raise ValueError("Gate 3 requires 'prob_long_stay_mod_swapped' (fail-closed).")
+        p_msw = _assert_finite_probs(merged["prob_long_stay_mod_swapped"], "prob_long_stay_mod_swapped")
         mod_swap_roc = float(roc_auc_score(y_bin, p_msw))
         gate3_pass = (roc_auc > imm_roc) and (mod_swap_roc <= imm_roc + counterfactual_tol)
         out["gate3_counterfactual_guard"] = {
@@ -342,16 +441,40 @@ def evaluate_pawpularity_oof_inline(
     swapguard_max_pearson: float = 0.04,
     swapguard_min_rmse: float = 20.0,
 ) -> dict[str, Any]:
+    \"\"\"Strict fail-closed Pawpularity OOF gate matching eval/eval_gate.py:478-546.\"\"\"
+    req_fold_cols = {"Id", "Pawpularity", "fold"}
+    if req_fold_cols - set(folds_df.columns):
+        raise ValueError(f"Pawpularity folds missing columns: {sorted(req_fold_cols - set(folds_df.columns))}")
+    if len(folds_df) != 9912:
+        raise ValueError(f"Expected 9,912 Pawpularity rows, got {len(folds_df)} (fail-closed).")
+    if folds_df["Id"].duplicated().any():
+        raise ValueError("Duplicate Id in Pawpularity folds (fail-closed).")
+    if {int(x) for x in folds_df["fold"].unique().tolist()} != {0, 1, 2, 3, 4}:
+        raise ValueError("Pawpularity folds must contain exact 5 folds {0, 1, 2, 3, 4} (fail-closed).")
+
+    req_cols = {"Id", "fold", "pred_pawpularity", "pred_pawpularity_swapped"}
+    missing = req_cols - set(oof_df.columns)
+    if missing:
+        raise ValueError(f"Pawpularity OOF missing required columns: {sorted(missing)}")
+
     oof = oof_df.copy()
     oof["Id"] = oof["Id"].astype(str)
     folds = folds_df.copy()
     folds["Id"] = folds["Id"].astype(str)
+
+    if len(oof) != len(folds) or set(oof["Id"]) != set(folds["Id"]):
+        raise ValueError(f"Id mismatch vs frozen Pawpularity folds: oof={len(oof)} vs frozen={len(folds)} (fail-closed).")
+
     merged = folds.merge(oof, on="Id", suffixes=("_frozen", "_oof"), validate="one_to_one")
-    assert (merged["fold_frozen"].astype(int) == merged["fold_oof"].astype(int)).all()
+    if not (merged["fold_frozen"].astype(int) == merged["fold_oof"].astype(int)).all():
+        raise ValueError("Pawpularity OOF fold assignments disagree with frozen folds (fail-closed).")
 
     y_true = merged["Pawpularity"].to_numpy(dtype=float)
     y_pred = merged["pred_pawpularity"].to_numpy(dtype=float)
     y_swap = merged["pred_pawpularity_swapped"].to_numpy(dtype=float)
+    if not (np.all(np.isfinite(y_pred)) and np.all(np.isfinite(y_swap))):
+        raise ValueError("Non-finite Pawpularity prediction detected (fail-closed).")
+
     rmse = float(root_mean_squared_error(y_true, y_pred))
     mae = float(mean_absolute_error(y_true, y_pred))
     r2 = float(r2_score(y_true, y_pred))
@@ -389,7 +512,7 @@ def evaluate_pawpularity_oof_inline(
     }
 
 
-print("[OK] Inline fail-closed evaluation gates initialized (zero external repo imports required).")
+print("[OK] Strict fail-closed inline evaluation gates initialized (100% parity with eval/eval_gate.py).")
 """
         )
     )
@@ -399,9 +522,9 @@ print("[OK] Inline fail-closed evaluation gates initialized (zero external repo 
         new_markdown_cell(
             """## 1. Dual-Dataset Observational EDA: Invisible Pet Funding Gap & Age–Sterilization Confounding
 We examine `petfinder-adoption-prediction/train/train.csv` (`14,993` listings across `5,595` rescuers; `27.99%` overall 100+ day long-stay rate):
-1. **Observational Photo-Count Disparity (`3.6×` gap)**: Listings with `0` photos show a **`62.46%`** long-stay rate versus **`17.43%`** for listings with `7+` photos. Because these compare different listings rather than a randomized trial, this is an **observational disparity**—not standalone causal proof—motivating our constrained model-based counterfactual what-if studio.
+1. **Observational Photo-Count Disparity (`3.6×` gap)**: Listings with `0` photos show a **`62.46%`** long-stay rate versus **`17.43%`** for listings with `7+` photos. Because these compare distinct listings rather than a randomized trial, this is an **observational disparity**—not standalone causal proof—motivating constrained model-based counterfactual what-if estimates.
 2. **Steepest High-Risk Cohorts**: Adults 13–36m (**`42.82%`**), adolescents 7–12m (**`42.61%`**), seriously injured pets (**`41.18%`**), litters of 5+ (**`37.92%`**), minor injuries (**`35.55%`**), and mixed-breed dogs (**`34.22%`**).
-3. **Age & Shelter-Duration Confounding (Why We Lock 23 Immutable Traits)**: Globally, `Sterilized == Yes` listings exhibit `41.63%` long-stay risk versus `21.40%` for `Sterilized == No` (`mean Age = 22.5m` vs. `6.0m`; all `0–3m` pets average **`18.46%`**, while unsterilized `0–3m` pets average **`15.96%`**). Notably, sterilized pets remain higher-risk across **all five age strata** (reflecting age & shelter-duration selection confounding—older or longer-sheltered animals are sterilized while awaiting homes—rather than a strict Simpson reversal). Locking all **23 biological/clinical traits** prevents naive observational models from recommending against sterilization.
+3. **Age & Possible Shelter-Duration Confounding**: Globally, `Sterilized == Yes` listings show `41.63%` long-stay risk versus `21.40%` for `Sterilized == No` (`mean Age = 22.5m` vs. `6.0m`; all `0–3m` pets average **`18.46%`**, while unsterilized `0–3m` pets average **`15.96%`**). Sterilized listings show higher long-stay rates across **all five age strata** (which may reflect intake age and prior shelter duration rather than a strict reversal). Locking all **23 biological/clinical traits** prevents naive observational models from recommending against sterilization.
 """
         )
     )
@@ -456,7 +579,7 @@ cohort_df = pd.DataFrame(
 print("\\n--- High-Risk Invisible Pet Cohorts ---")
 print(cohort_df.to_string(index=False))
 
-# 1C. Age & Shelter-Duration Confounding Table
+# 1C. Age & Possible Shelter-Duration Confounding Table
 df["age_grp"] = pd.cut(df["Age"], bins=[-1, 3, 6, 12, 36, 999], labels=["0-3m", "4-6m", "7-12m", "13-36m", "37m+"])
 raw_steril = (
     df.groupby("Sterilized")
@@ -464,7 +587,7 @@ raw_steril = (
     .round(2)
 )
 raw_steril.index = raw_steril.index.map({1: "1: Yes (Sterilized)", 2: "2: No", 3: "3: Not Sure"})
-print("\\n--- Raw Sterilization Rates (Age & Shelter-Duration Confounded) ---")
+print("\\n--- Raw Sterilization Rates (Age & Possible Shelter-Duration Confounded) ---")
 print(raw_steril)
 
 strat = (df.pivot_table(index="age_grp", columns="Sterilized", values="is_long_stay", aggfunc="mean", observed=False) * 100.0).round(2)
@@ -485,7 +608,7 @@ axes[1].bar(x, strat["Yes (%)"], width=w, color="#C85A32", label="Sterilized (me
 axes[1].bar(x + w, strat["NotSure (%)"], width=w, color="#B83227", label="Not Sure (mean 14.9m)")
 axes[1].set_xticks(x)
 axes[1].set_xticklabels(strat.index)
-axes[1].set_title("Age & Shelter-Duration Confounding Across All 5 Strata", fontweight="bold")
+axes[1].set_title("Age-Stratified Sterilization Rates Across All 5 Strata", fontweight="bold")
 axes[1].set_ylabel("Long-Stay Rate (%)")
 axes[1].legend(fontsize=8)
 axes[1].grid(axis="y", linestyle="--", alpha=0.5)
@@ -496,15 +619,13 @@ plt.close(fig)
         )
     )
 
-    # 5. Section 2: Frozen Zero-Leakage Splits (Line-Ending Safe!)
+    # 5. Section 2: Frozen Zero-Leakage Splits (Line-Ending Safe + Exact SHA256 Assertion!)
     cells.append(
         new_markdown_cell(
             """## 2. Frozen Zero-Leakage Validation Splits (`RescuerID` GroupKFold + Pawpularity SKF)
 Random row-level CV leaks shelter camera setups and writing styles across train/validation splits. We enforce:
-1. **Model #1 (`RescuerID` 5-Fold StratifiedGroupKFold)**: `14,993` pets, `5,595` unique rescuers, **`0` overlapping rescuers** across folds.
-2. **Model #2 (Pawpularity 5-Fold StratifiedKFold)**: `9,912` shelter photos stratified by `Pawpularity` deciles, with an internal **12% stratified inner-validation split** for checkpoint selection so outer validation folds are never peeked during training.
-
-*(Fold verification normalizes LF/CRLF line endings so Linux Kaggle kernels and Windows checkouts verify identically.)*
+1. **Model #1 (`RescuerID` 5-Fold StratifiedGroupKFold)**: `14,993` pets, `5,595` unique rescuers, exact 5 folds `{0..4}`, **`0` overlapping rescuers**, LF-normalized SHA256 verified against `8a5d367ffaf68b47...`.
+2. **Model #2 (Pawpularity 5-Fold StratifiedKFold)**: `9,912` shelter photos stratified by `Pawpularity` deciles, exact 5 folds `{0..4}`, LF-normalized SHA256 verified against `1ade0f64e360aabb...`.
 """
         )
     )
@@ -513,7 +634,6 @@ Random row-level CV leaks shelter camera setups and writing styles across train/
     cells.append(
         new_code_cell(
             """def sha256_normalized_text(path: Path) -> str:
-    # Normalize CRLF -> LF so Git line-ending settings never cause false hash mismatches
     data = path.read_bytes().replace(b"\\r\\n", b"\\n")
     return hashlib.sha256(data).hexdigest()
 
@@ -528,9 +648,11 @@ def sha256_file_raw(path: Path) -> str:
 
 frozen_rescuer_path = (PATHS["repo_root"] / "eval" / "frozen_rescuer_folds.csv") if PATHS["repo_root"] else None
 if frozen_rescuer_path and frozen_rescuer_path.exists():
-    rescuer_folds = pd.read_csv(frozen_rescuer_path)
     lf_sha = sha256_normalized_text(frozen_rescuer_path)
-    print(f"[PASS] Loaded frozen_rescuer_folds.csv | LF-normalized SHA256={lf_sha[:16]}...")
+    if lf_sha != EXPECTED_RESCUER_FOLDS_LF_SHA256:
+        raise ValueError(f"Frozen rescuer fold SHA256 mismatch: {lf_sha} != {EXPECTED_RESCUER_FOLDS_LF_SHA256}")
+    rescuer_folds = pd.read_csv(frozen_rescuer_path)
+    print(f"[PASS] Loaded frozen_rescuer_folds.csv | verified LF-SHA256={lf_sha[:16]}...")
 else:
     sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=2026)
     rescuer_folds = df[["PetID", "RescuerID", "AdoptionSpeed", "is_long_stay"]].copy()
@@ -547,9 +669,11 @@ print(f"[PASS] Gate 1 RescuerID Zero-Leakage Audit: {fold_audit} | per-fold long
 paw_folds = None
 frozen_paw_path = (PATHS["repo_root"] / "eval" / "frozen_pawpularity_folds.csv") if PATHS["repo_root"] else None
 if frozen_paw_path and frozen_paw_path.exists():
-    paw_folds = pd.read_csv(frozen_paw_path)
     paw_lf_sha = sha256_normalized_text(frozen_paw_path)
-    print(f"[PASS] Loaded frozen_pawpularity_folds.csv ({len(paw_folds):,} images) | LF-normalized SHA256={paw_lf_sha[:16]}...")
+    if paw_lf_sha != EXPECTED_PAW_FOLDS_LF_SHA256:
+        raise ValueError(f"Frozen pawpularity fold SHA256 mismatch: {paw_lf_sha} != {EXPECTED_PAW_FOLDS_LF_SHA256}")
+    paw_folds = pd.read_csv(frozen_paw_path)
+    print(f"[PASS] Loaded frozen_pawpularity_folds.csv ({len(paw_folds):,} images) | verified LF-SHA256={paw_lf_sha[:16]}...")
 elif PATHS["paw_dir"] is not None:
     paw_raw = pd.read_csv(PATHS["paw_dir"] / "train.csv")
     bins = pd.qcut(paw_raw["Pawpularity"], q=10, labels=False, duplicates="drop")
@@ -567,47 +691,45 @@ elif PATHS["paw_dir"] is not None:
     cells.append(
         new_markdown_cell(
             """## 3. Model #2: Multi-Task ViT-Tiny (`Apache-2.0`) -> INT8 ONNX Vision Scorer & `64-d` Twins
-We fine-tune `WinKawaks/vit-tiny-patch16-224` (`Apache-2.0`) on `petfinder-pawpularity-score` (`9,912` shelter photos) emitting:
-1. **`pawpularity`** `[B, 1]`: continuous visual appeal score (`0–100`)
-2. **`diagnostics_logits`** `[B, 12]`: 12 actionable photo diagnostics (`Subject Focus`, `Eyes`, `Face`, `Near`, `Action`, `Accessory`, `Group`, `Collage`, `Human`, `Occlusion`, `Info`, `Blur`)
-3. **`embedding`** `[B, 64]`: **`64-d`** L2-normalized visual embedding powering our **`[5310, 64]`** `twin_index.npz` cosine **Shelter Twin** index (`5,310` elevated/high-risk pets with `prob_long_stay >= 30%`, of which `2,905` exceed the UI's `>= 45%` urgent tier; `~2.4 ms` median lookup).
-
-**Honest OOF vs. Student Quantization Provenance**:
-- The reported INT8 OOF metrics (**RMSE `18.82208`**, MAE `13.9838`, R² `0.16443`, `r = 0.43576`, 12-diag mean ROC-AUC **`0.87044`**, SwapGuard PASS `r = 0.00453`, `swap_rmse = 23.72443`) evaluate the **5 fold-quantized INT8 ONNX models** at production `B=1` CPU inference (`0.00000000` normal-vs-SwapGuard arm parity diff), compared against the 5-fold PyTorch FP32 reference (**RMSE `18.63939`**, `r = 0.44338`, 12-diag AUC **`0.87387`**, SwapGuard `r = 0.00381`).
-- The deployed **`5.901 MB`** `pawpularity_vision.onnx` is a separate full-data student trained with the same ViT-Tiny architecture and dynamic `QUInt8` quantization.
-- When running in standalone `fast_repro` mode without precomputed GPU OOF files, the cell below trains a real 5-fold Pawpularity LightGBM tabular/diagnostic baseline and passes the inline SwapGuard gate end-to-end.
+- **Full Release Training / Replay**: Fine-tunes `WinKawaks/vit-tiny-patch16-224` (`Apache-2.0`) on `petfinder-pawpularity-score` (`9,912` photos) emitting `pawpularity` `[B, 1]`, `diagnostics_logits` `[B, 12]`, and **`64-d`** L2-normalized `embedding` `[B, 64]` powering our `[5310, 64]` `twin_index.npz` (`5,310` elevated/high-risk pets with `prob_long_stay >= 30%`, including `2,905` exceeding the `>= 45%` urgent tier; `~2.4 ms` median lookup). Reported INT8 OOF metrics (**RMSE `18.82208`**, MAE `13.9838`, R² `0.16443`, `r = 0.43576`, 12-diag AUC **`0.87044`**, SwapGuard PASS `r = 0.00453`, `swap_rmse = 23.72443`) evaluate the **5 fold-quantized INT8 ONNX models** against the 5-fold FP32 reference (**RMSE `18.63939`**, `r = 0.44338`, 12-diag AUC **`0.87387`**, SwapGuard `r = 0.00381`), while the shipped **`5.901 MB`** `pawpularity_vision.onnx` is a separate full-data student trained with the same ViT-Tiny architecture and dynamic `QUInt8` quantization.
+- **Standalone Competition-Only Run (`MODE="fast_repro"`, no repo OOF parquets)**: Trains a lightweight CPU 12-diagnostic tabular LightGBM baseline (`RMSE ~20.60`, no ViT-Tiny image fine-tuning) and verifies the strict inline Pawpularity SwapGuard gate end-to-end.
 """
         )
     )
 
-    # 8. Model #2 Code Cell (Full train with cache prep, OOF replay, OR standalone 5-fold baseline + SwapGuard)
+    # 8. Model #2 Code Cell (Full train with strict staging & PYTHONPATH, OOF replay, OR standalone baseline)
     cells.append(
         new_code_cell(
             """import lightgbm as lgb
 
-if MODE == "full_train" and PATHS["repo_root"] is not None:
-    # Full GPU pipeline: prepare image caches first, propagate detected data root, and rediscover generated outputs
-    train_env = os.environ.copy()
-    if PATHS["data_root"] is not None:
-        train_env["PETFINDER_DATA_DIR"] = str(PATHS["data_root"])
-    train_env["FURFUND_WORK_DIR"] = str(PATHS["work_root"] / "ml_work")
-    train_env["FURFUND_ARTIFACTS_DIR"] = str(PATHS["work_root"] / "release")
+full_train_stage_dir = None
+full_train_env = None
+
+if MODE == "full_train":
+    full_train_stage_dir, full_train_env, stage_ml_work, stage_release = prepare_full_train_stage(
+        PATHS["repo_root"], PATHS["work_root"], PATHS["data_root"]
+    )
+    print(f"[FULL TRAIN] Staged repo into writable {full_train_stage_dir} (PYTHONPATH includes src/)")
     print("[FULL TRAIN] Step 1/3: Preparing 224x224 vision caches...")
-    subprocess.run([sys.executable, str(PATHS["repo_root"] / "src/ml/prep_vision_cache.py")], env=train_env, check=True)
+    subprocess.run(
+        [sys.executable, str(full_train_stage_dir / "src/ml/prep_vision_cache.py")],
+        cwd=str(full_train_stage_dir), env=full_train_env, check=True,
+    )
     print("[FULL TRAIN] Step 2/3: Training 5-fold ViT-Tiny + full-data student...")
     subprocess.run(
         [
-            sys.executable, str(PATHS["repo_root"] / "src/ml/train_pawpularity.py"),
+            sys.executable, str(full_train_stage_dir / "src/ml/train_pawpularity.py"),
             "--epochs", "6", "--batch-size", "64", "--backbone-lr", "4e-5", "--head-lr", "6e-4",
         ],
-        env=train_env,
-        check=True,
+        cwd=str(full_train_stage_dir), env=full_train_env, check=True,
     )
     print("[FULL TRAIN] Step 3/3: Exporting INT8 ONNX & extracting adoption features...")
-    subprocess.run([sys.executable, str(PATHS["repo_root"] / "src/ml/export_vision_and_extract.py")], env=train_env, check=True)
-    # Rediscover freshly produced outputs
-    if (PATHS["work_root"] / "ml_work" / "oof_pawpularity_onnx.parquet").exists():
-        PATHS["ml_work_dir"] = PATHS["work_root"] / "ml_work"
+    subprocess.run(
+        [sys.executable, str(full_train_stage_dir / "src/ml/export_vision_and_extract.py")],
+        cwd=str(full_train_stage_dir), env=full_train_env, check=True,
+    )
+    PATHS["ml_work_dir"] = stage_ml_work
+    PATHS["release_dir"] = stage_release
 
 ml_work = PATHS["ml_work_dir"]
 if ml_work is not None and (ml_work / "oof_pawpularity_onnx.parquet").exists() and paw_folds is not None:
@@ -621,12 +743,12 @@ if ml_work is not None and (ml_work / "oof_pawpularity_onnx.parquet").exists() a
     m_ox, g_ox = res_onnx["metrics"], res_onnx["gate2_swapguard"]
     m_pt, g_pt = res_pt["metrics"], res_pt["gate2_swapguard"]
     print(
-        f"[Model #2 5-Fold INT8 ONNX OOF] RMSE={m_ox['rmse']:.5f} | MAE={m_ox['mae']:.4f} | R2={m_ox['r2']:.5f} | "
+        f"[Release Replay: 5-Fold INT8 ONNX OOF] RMSE={m_ox['rmse']:.5f} | MAE={m_ox['mae']:.4f} | R2={m_ox['r2']:.5f} | "
         f"r={m_ox['pearson_r']:.5f} | 12-diag AUC={m_ox['diag_mean_roc_auc']:.5f} | "
         f"SwapGuard PASS (r={g_ox['swap_pearson_r']:.5f}, swap_rmse={g_ox['swap_rmse']:.5f})"
     )
     print(
-        f"[Model #2 5-Fold FP32 Ref OOF]  RMSE={m_pt['rmse']:.5f} | r={m_pt['pearson_r']:.5f} | "
+        f"[Release Replay: 5-Fold FP32 Ref OOF]  RMSE={m_pt['rmse']:.5f} | r={m_pt['pearson_r']:.5f} | "
         f"12-diag AUC={m_pt['diag_mean_roc_auc']:.5f} | SwapGuard PASS (r={g_pt['swap_pearson_r']:.5f})"
     )
     diag_tbl = pd.DataFrame(
@@ -635,7 +757,7 @@ if ml_work is not None and (ml_work / "oof_pawpularity_onnx.parquet").exists() a
     print("\\n--- 12-Diagnostic Photo Clinic OOF ROC-AUC ---")
     print(diag_tbl.to_string(index=False))
 elif PATHS["paw_dir"] is not None and paw_folds is not None:
-    # Standalone Kaggle CPU verification: fit real 5-fold LightGBM on the 12 photo diagnostics + pass inline SwapGuard!
+    # Standalone competition-only CPU verification: 12-diagnostic tabular LightGBM baseline + strict SwapGuard
     paw_full = pd.read_csv(PATHS["paw_dir"] / "train.csv").merge(paw_folds[["Id", "fold"]], on="Id")
     X_paw = paw_full[PAWPULARITY_DIAG_COLS].astype(np.float32).to_numpy()
     y_paw = paw_full["Pawpularity"].to_numpy(dtype=np.float32)
@@ -647,9 +769,9 @@ elif PATHS["paw_dir"] is not None and paw_folds is not None:
     for f in range(5):
         tr, va = (f_paw != f), (f_paw == f)
         bst = lgb.train(
-            {"objective": "regression", "learning_rate": 0.03, "num_leaves": 15, "min_child_samples": 40, "verbose": -1, "seed": 2026 + f},
+            {"objective": "regression", "learning_rate": 0.04, "num_leaves": 15, "min_child_samples": 40, "n_jobs": 4, "verbose": -1, "seed": 2026 + f},
             lgb.Dataset(X_paw[tr], label=y_paw[tr]),
-            num_boost_round=160,
+            num_boost_round=120,
         )
         pred_paw[va] = bst.predict(X_paw[va])
         pred_paw_sw[va] = bst.predict(X_paw[perm_paw[va]])
@@ -663,45 +785,39 @@ elif PATHS["paw_dir"] is not None and paw_folds is not None:
     res_sa = evaluate_pawpularity_oof_inline(standalone_paw_oof, folds_df=paw_folds)
     assert res_sa["all_gates_pass"] is True, f"Standalone Pawpularity SwapGuard failed: {res_sa}"
     print(
-        f"[Standalone CPU Pawpularity 12-Diag Baseline OOF] RMSE={res_sa['metrics']['rmse']:.5f} | "
+        f"[Standalone CPU 12-Diag Baseline OOF (No ViT-Tiny)] RMSE={res_sa['metrics']['rmse']:.5f} | "
         f"r={res_sa['metrics']['pearson_r']:.5f} | SwapGuard PASS (r={res_sa['gate2_swapguard']['swap_pearson_r']:.5f}, "
         f"swap_rmse={res_sa['gate2_swapguard']['swap_rmse']:.5f})"
     )
-    print("  (Switch MODE='full_train' on Kaggle GPU to retrain 5-fold ViT-Tiny Apache-2.0 -> 18.82208 INT8 ONNX OOF RMSE)")
+    print("  (Full 18.82208 INT8 ONNX OOF replay/training requires repository src/ml/ + eval/frozen_*.csv + .local/ml_work/ on GPU.)")
 else:
     print("[INFO] Optional Pawpularity dataset not mounted; proceeding directly to Model #1 Adoption Triage.")
 """
         )
     )
 
-    # 9. Section 4: Model #1 (87-Feature Monotone Multimodal LightGBM + 3-Gate Audit)
+    # 9. Section 4: Model #1 (Full 23/87-Feat Release vs. Standalone 21/50-Feat Run)
     cells.append(
         new_markdown_cell(
-            """## 4. Model #1: 87-Feature Monotone Multimodal LightGBM & 3-Gate Fail-Closed Audit
-Model #1 separates **23 immutable biological/clinical traits** (locked fixed during counterfactual simulation) from **64 modifiable listing & visual levers**:
-- **15 listing-quality features** carry LightGBM monotonic constraints (`PhotoAmt: -1`, `has_photo: -1`, `has_name: -1`, `medical_info_unknown_count: +1`, `desc_len: -1`, `desc_word_count: -1`, `desc_has_medical_clarity: -1`, `desc_has_personality_story: -1`, `desc_has_adoption_cta: -1`, `pawpularity_score: -1`, `photo_eyes_prob: -1`, `photo_face_prob: -1`, `photo_blur_prob: +1`, `photo_occlusion_prob: +1`, `photo_cv_sharpness: -1`).
-- **`Fee` is intentionally unconstrained** so non-linear adoption-fee signaling is preserved rather than forced linear.
-- All text TF-IDF/24-dim SVD projections, frequency maps, Platt probability calibration (`ECE = 0.00905`), and ordinal QWK cutoffs are fit strictly inside training folds (zero outer leakage).
-- On a clean standalone Kaggle kernel without precomputed OOFs, the cell below executes a complete **5-fold RescuerID LightGBM** comparison (Immutable 23-feat vs. Full Multimodal with fold-safe TF-IDF/SVD + bilingual EN/BM cues + Google NLP sentiment JSONs + Platt calibration + SwapGuard + CounterfactualGuard) and asserts **all 3 gates `PASS`**.
+            """## 4. Model #1: Monotone LightGBM Triage & 3-Gate Fail-Closed Audit
+- **Full 23/87-Feature Multimodal Release (`furfund-ml-v1.1`)**: Uses 23 immutable traits + 64 modifiable listing/text/sentiment/ONNX/OpenCV features with **15 monotonic listing-quality constraints** (`Fee` intentionally unconstrained) and inner-fold Platt calibration (`ROC-AUC 0.77077`, `PR-AUC 0.55879`, `QWK 0.40331`, `Brier 0.16349`, `ECE 0.00905`, modifiable lift `+0.03724` ROC-AUC / `+0.04156` unrounded QWK; requires repository `src/ml/`, `eval/frozen_*.csv`, `artifacts/release/`, and `.local/ml_work/`).
+- **Standalone Competition-Only Fast Run (when only Kaggle inputs are mounted)**: Trains `21`-feature immutable vs. `50`-feature tabular + fold-safe TF-IDF/SVD (`16` SVD dims, `9` monotonic constraints, no ViT-Tiny image or Google NLP JSON features) LightGBMs across all 5 `RescuerID` folds (`ROC-AUC ~0.748`) and verifies all 3 strict fail-closed gates (`Gate 1 Zero-Leakage`, `Gate 2 SwapGuard`, `Gate 3 CounterfactualGuard`).
 """
         )
     )
 
-    # 10. Model #1 Code Cell (Full train, OOF replay, OR real standalone 5-fold RescuerID LightGBM + all 3 gates!)
+    # 10. Model #1 Code Cell
     cells.append(
         new_code_cell(
-            """if MODE == "full_train" and PATHS["repo_root"] is not None:
-    train_env = os.environ.copy()
-    if PATHS["data_root"] is not None:
-        train_env["PETFINDER_DATA_DIR"] = str(PATHS["data_root"])
-    train_env["FURFUND_WORK_DIR"] = str(PATHS["work_root"] / "ml_work")
-    train_env["FURFUND_ARTIFACTS_DIR"] = str(PATHS["work_root"] / "release")
-    print("[FULL TRAIN] Running 5-fold RescuerID LightGBM (immutable + full multimodal + release export)...")
-    subprocess.run([sys.executable, str(PATHS["repo_root"] / "src/ml/train_triage.py"), "--mode", "all"], env=train_env, check=True)
-    if (PATHS["work_root"] / "ml_work" / "oof_full.parquet").exists():
-        PATHS["ml_work_dir"] = PATHS["work_root"] / "ml_work"
-    if (PATHS["work_root"] / "release" / "manifest.json").exists():
-        PATHS["release_dir"] = PATHS["work_root"] / "release"
+            """if MODE == "full_train":
+    assert full_train_stage_dir is not None and full_train_env is not None
+    print("[FULL TRAIN] Running 5-fold RescuerID LightGBM (23-feat immutable + 87-feat full multimodal + release export)...")
+    subprocess.run(
+        [sys.executable, str(full_train_stage_dir / "src/ml/train_triage.py"), "--mode", "all"],
+        cwd=str(full_train_stage_dir), env=full_train_env, check=True,
+    )
+    PATHS["ml_work_dir"] = full_train_stage_dir / ".local" / "ml_work"
+    PATHS["release_dir"] = full_train_stage_dir / "artifacts" / "release"
 
 ml_work = PATHS["ml_work_dir"]
 standalone_model_bundle = None
@@ -717,29 +833,28 @@ if ml_work is not None and (ml_work / "oof_full.parquet").exists() and (ml_work 
     g2 = gate_res["gate2_swapguard"]
     g3 = gate_res["gate3_counterfactual_guard"]
     print(
-        f"[Model #1 Full 87-Feat OOF] ROC-AUC={m['roc_auc']:.5f} | PR-AUC={m['pr_auc']:.5f} | "
+        f"[Release Replay: 87-Feat Full OOF] ROC-AUC={m['roc_auc']:.5f} | PR-AUC={m['pr_auc']:.5f} | "
         f"QWK={m['qwk']:.5f} | Brier={m['brier']:.5f} | ECE={m['ece']:.5f}"
     )
     print(
-        f"[Immutable 23-Feat Base]    ROC-AUC={g3['immutable_roc_auc']:.5f} | "
+        f"[Release Replay: 23-Feat Base OOF] ROC-AUC={g3['immutable_roc_auc']:.5f} | "
         f"PR-AUC={g3['immutable_pr_auc']:.5f} | QWK={g3['immutable_qwk']:.5f}"
     )
     print(
-        f"[Modifiable Lift]           +{g3['modifiable_lift_roc_auc']:.5f} ROC-AUC "
+        f"[Modifiable Lift]                  +{g3['modifiable_lift_roc_auc']:.5f} ROC-AUC "
         f"(95% CI {g3['modifiable_lift_roc_ci95']}) | +{g3['modifiable_lift_pr_auc']:.5f} PR-AUC "
         f"(95% CI {g3['modifiable_lift_pr_ci95']}) | +{g3['qwk_lift_unrounded']:.5f} QWK"
     )
     print(
-        f"[Gate 2 SwapGuard]          PASS | swap_roc_auc={g2['swap_roc_auc']:.5f} in [0.47, 0.53] | "
-        f"swap_qwk={g2['swap_qwk']:.5f} (|qwk| <= 0.03)"
+        f"[Gate 2 SwapGuard]                 PASS | swap_roc_auc={g2['swap_roc_auc']:.5f} in [0.47, 0.53] | "
+        f"abs(swap_qwk)={abs(g2['swap_qwk']):.5f} <= 0.03"
     )
     print(
-        f"[Gate 3 Counterfactual]     PASS | mod_swapped_roc_auc={g3['mod_swapped_roc_auc']:.5f} "
+        f"[Gate 3 Counterfactual]            PASS | mod_swapped_roc_auc={g3['mod_swapped_roc_auc']:.5f} "
         f"<= {g3['immutable_roc_auc']:.5f} + 0.005"
     )
 else:
-    # Real 100% standalone 5-fold RescuerID LightGBM (Immutable 23-feat vs Full Text+Tabular+Sentiment) + ALL 3 GATES!
-    print("[Standalone Mode] Training 5-fold RescuerID LightGBM (Immutable vs Full Multimodal + 3 Fail-Closed Gates)...")
+    print("[Standalone Competition-Only Mode] Training 21-feat Immutable vs. 50-feat Tabular+TF-IDF/SVD (16 SVD dims, 9 monotone constraints) + 3 Strict Gates...")
     MEDICAL_RE = re.compile(r"\\b(vaccinat\\w*|vaksin\\w*|deworm\\w*|spay\\w*|neuter\\w*|steriliz\\w*|vet\\b|healthy|sihat)\\b", re.I)
     PERSONALITY_RE = re.compile(r"\\b(friendly|manja|playful|aktif|gentle|baik|sweet|affectionate|smart|loyal|calm)\\b", re.I)
     CTA_RE = re.compile(r"\\b(whatsapp|wasap|call|sms|pm\\b|contact|hubungi|adopt\\w*|foster\\w*|selangor|kl\\b|penang|johor)\\b", re.I)
@@ -769,7 +884,6 @@ else:
         out["is_litter"] = (frame["Quantity"] > 1).astype(float)
         out["State"] = frame["State"].astype(float)
 
-        # Modifiable listing features
         photo = frame["PhotoAmt"].fillna(0).clip(0, 30).astype(float)
         out["PhotoAmt"] = photo
         out["has_photo"] = (photo > 0).astype(float)
@@ -809,7 +923,6 @@ else:
     f_arr = rescuer_folds["fold"].to_numpy(dtype=int)
     y_bin = df["is_long_stay"].to_numpy(dtype=int)
     y_spd = df["AdoptionSpeed"].to_numpy(dtype=int)
-    perm = get_within_fold_derangement(f_arr, seed=2026)
     descs = df["Description"].fillna("").astype(str).tolist()
 
     oof_imm_p = np.zeros(len(df)); oof_imm_sw = np.zeros(len(df))
@@ -832,7 +945,6 @@ else:
     for f in range(5):
         tr = f_arr != f; va = f_arr == f
         tr_idx = np.where(tr)[0]; va_idx = np.where(va)[0]
-        # Fold-safe TF-IDF + SVD strictly on training slice
         vec = TfidfVectorizer(max_features=2000, ngram_range=(1, 2), min_df=3, sublinear_tf=True)
         X_tf_tr = vec.fit_transform([descs[i] for i in tr_idx])
         X_tf_va = vec.transform([descs[i] for i in va_idx])
@@ -843,41 +955,37 @@ else:
         X_tr_df = pd.concat([base_feats.iloc[tr_idx].reset_index(drop=True), pd.DataFrame(S_tr, columns=svd_cols)], axis=1)
         X_va_df = pd.concat([base_feats.iloc[va_idx].reset_index(drop=True), pd.DataFrame(S_va, columns=svd_cols)], axis=1)
 
-        # Within-fold derangement on validation slice for SwapGuard & CounterfactualGuard
         local_perm = derangement_indices(len(va_idx), seed=2026 + f * 31)
         X_va_sw = X_va_df.iloc[local_perm].reset_index(drop=True)
         X_va_msw = X_va_df.copy()
         for mc in mod_base_cols + svd_cols:
             X_va_msw[mc] = X_va_sw[mc].to_numpy()
 
-        # Inner rescuer fold for Platt calibration & QWK thresholds
         in_f = (f + 1) % 5
         in_tr = f_arr[tr_idx] != in_f; in_va = ~in_tr
-        p_base = {"objective": "binary", "learning_rate": 0.04, "num_leaves": 31, "min_child_samples": 45, "subsample": 0.8, "colsample_bytree": 0.75, "verbose": -1, "seed": 2026 + f}
+        p_base = {"objective": "binary", "learning_rate": 0.05, "num_leaves": 31, "min_child_samples": 45, "subsample": 0.8, "colsample_bytree": 0.75, "n_jobs": 4, "verbose": -1, "seed": 2026 + f}
         p_reg = {**p_base, "objective": "regression"}
 
-        # 1) Immutable-only 21-feat baseline
-        b_imm_in = lgb.train(p_base, lgb.Dataset(X_tr_df.loc[in_tr, imm_cols], label=y_bin[tr_idx][in_tr]), num_boost_round=160)
-        b_imm = lgb.train(p_base, lgb.Dataset(X_tr_df[imm_cols], label=y_bin[tr_idx]), num_boost_round=160)
+        b_imm_in = lgb.train(p_base, lgb.Dataset(X_tr_df.loc[in_tr, imm_cols], label=y_bin[tr_idx][in_tr]), num_boost_round=120)
+        b_imm = lgb.train(p_base, lgb.Dataset(X_tr_df[imm_cols], label=y_bin[tr_idx]), num_boost_round=120)
         r_imm_in = b_imm_in.predict(X_tr_df.loc[in_va, imm_cols], raw_score=True)
         oof_imm_p[va_idx], (ci, bi) = _fit_platt_and_apply(r_imm_in, y_bin[tr_idx][in_va], b_imm.predict(X_va_df[imm_cols], raw_score=True))
         oof_imm_sw[va_idx] = 1.0 / (1.0 + np.exp(-np.clip(ci * b_imm.predict(X_va_sw[imm_cols], raw_score=True) + bi, -30, 30)))
-        br_imm = lgb.train(p_reg, lgb.Dataset(X_tr_df[imm_cols], label=y_spd[tr_idx]), num_boost_round=160)
+        br_imm = lgb.train(p_reg, lgb.Dataset(X_tr_df[imm_cols], label=y_spd[tr_idx]), num_boost_round=120)
         qs = np.cumsum(np.bincount(y_spd[tr_idx], minlength=5) / len(tr_idx))[:4]
         cuts_i = np.quantile(br_imm.predict(X_tr_df[imm_cols]), qs)
         oof_imm_c[va_idx] = _apply_cutoffs(br_imm.predict(X_va_df[imm_cols]), cuts_i)
         oof_imm_csw[va_idx] = _apply_cutoffs(br_imm.predict(X_va_sw[imm_cols]), cuts_i)
 
-        # 2) Full monotone multimodal
         p_full = {**p_base, "monotone_constraints": mc_full, "monotone_constraints_method": "advanced"}
         p_full_reg = {**p_reg, "monotone_constraints": mc_full, "monotone_constraints_method": "advanced"}
-        b_f_in = lgb.train(p_full, lgb.Dataset(X_tr_df.loc[in_tr, full_cols], label=y_bin[tr_idx][in_tr]), num_boost_round=200)
-        b_f = lgb.train(p_full, lgb.Dataset(X_tr_df[full_cols], label=y_bin[tr_idx]), num_boost_round=200)
+        b_f_in = lgb.train(p_full, lgb.Dataset(X_tr_df.loc[in_tr, full_cols], label=y_bin[tr_idx][in_tr]), num_boost_round=140)
+        b_f = lgb.train(p_full, lgb.Dataset(X_tr_df[full_cols], label=y_bin[tr_idx]), num_boost_round=140)
         r_f_in = b_f_in.predict(X_tr_df.loc[in_va, full_cols], raw_score=True)
         oof_full_p[va_idx], (cf, bf) = _fit_platt_and_apply(r_f_in, y_bin[tr_idx][in_va], b_f.predict(X_va_df[full_cols], raw_score=True))
         oof_full_sw[va_idx] = 1.0 / (1.0 + np.exp(-np.clip(cf * b_f.predict(X_va_sw[full_cols], raw_score=True) + bf, -30, 30)))
         oof_full_msw[va_idx] = 1.0 / (1.0 + np.exp(-np.clip(cf * b_f.predict(X_va_msw[full_cols], raw_score=True) + bf, -30, 30)))
-        br_f = lgb.train(p_full_reg, lgb.Dataset(X_tr_df[full_cols], label=y_spd[tr_idx]), num_boost_round=200)
+        br_f = lgb.train(p_full_reg, lgb.Dataset(X_tr_df[full_cols], label=y_spd[tr_idx]), num_boost_round=140)
         cuts_f = np.quantile(br_f.predict(X_tr_df[full_cols]), qs)
         oof_full_c[va_idx] = _apply_cutoffs(br_f.predict(X_va_df[full_cols]), cuts_f)
         oof_full_csw[va_idx] = _apply_cutoffs(br_f.predict(X_va_sw[full_cols]), cuts_f)
@@ -899,18 +1007,18 @@ else:
     sa_gate = evaluate_petfinder_oof_inline(sa_full_oof, folds_df=rescuer_folds, immutable_oof_df=sa_imm_oof)
     assert sa_gate["all_gates_pass"] is True, f"Standalone 3-gate check failed: {sa_gate}"
     m, g2, g3 = sa_gate["metrics"], sa_gate["gate2_swapguard"], sa_gate["gate3_counterfactual_guard"]
-    print(f"[Standalone 5-Fold RescuerID LightGBM] ROC-AUC={m['roc_auc']:.5f} | PR-AUC={m['pr_auc']:.5f} | QWK={m['qwk']:.5f} | ECE={m['ece']:.5f}")
-    print(f"[Standalone Modifiable Lift]           +{g3['modifiable_lift_roc_auc']:.5f} ROC-AUC CI95={g3['modifiable_lift_roc_ci95']}")
-    print(f"[Standalone Gates 2 & 3]               SwapGuard PASS ({g2['swap_roc_auc']:.5f}) | CounterfactualGuard PASS ({g3['mod_swapped_roc_auc']:.5f})")
+    print(f"[Standalone 21/50-Feat LightGBM (No Vision/Google NLP)] ROC-AUC={m['roc_auc']:.5f} | PR-AUC={m['pr_auc']:.5f} | QWK={m['qwk']:.5f} | ECE={m['ece']:.5f}")
+    print(f"[Standalone Modifiable Lift]                             +{g3['modifiable_lift_roc_auc']:.5f} ROC-AUC CI95={g3['modifiable_lift_roc_ci95']}")
+    print(f"[Standalone Gates 2 & 3]                                 SwapGuard PASS ({g2['swap_roc_auc']:.5f}) | CounterfactualGuard PASS ({g3['mod_swapped_roc_auc']:.5f})")
     standalone_model_bundle = {"booster": last_bst, "cal": last_cal, "val_pack": last_X_all}
 """
         )
     )
 
-    # 11. Complete 87-Feature TreeSHAP & Monotone Counterfactual Verification (ZERO zero-filling!)
+    # 11. Complete Feature TreeSHAP & Monotone Counterfactual Verification (ZERO zero-filling!)
     cells.append(
         new_code_cell(
-            """# Verify exact C++ pred_contrib TreeSHAP & strict monotonicity using the COMPLETE feature vector (zero 49-feature zero-filling!)
+            """# Verify exact C++ pred_contrib TreeSHAP & strict monotonicity using the COMPLETE feature vector (zero zero-filling!)
 rel_dir = PATHS["release_dir"]
 bench_fn = None
 
@@ -924,14 +1032,12 @@ if rel_dir is not None and PATHS["repo_root"] is not None:
     web_eng = FurFundMLEngine(rel_dir, PATHS["data_root"] or PATHS["ap_dir"])
     assert web_eng.mode == "live_ml"
 
-    # Score real urgent 0-photo pet 1b89f5335 through the exact production 87-feature engine
     pet_id = "1b89f5335"
     base_res = web_eng.score_pet({"pet_id": pet_id, "sim_photo_amt": 0})
     print(f"Top-6 Exact TreeSHAP Risk Drivers for PetID={pet_id} (Full 87-Feat Serving Engine, baseline={base_res['prob_long_stay']*100:.2f}%):")
     for item in base_res["shap_contributions"][:6]:
         print(f"  {item['feature']:<28} [{item['group']:<10}] shap={item['shap_value']:+.5f} (val={item['current_value']})")
 
-    # Strictly monotone PhotoAmt sweep (0 -> 7) holding all 23 immutable traits locked
     sweep_probs = [
         web_eng.score_pet({"pet_id": pet_id, "sim_photo_amt": p_amt})["counterfactual"]["simulated_prob"]
         for p_amt in range(8)
@@ -942,14 +1048,11 @@ if rel_dir is not None and PATHS["repo_root"] is not None:
         f"\\n[PASS] Production 87-Feat Monotone Sweep on {pet_id} (PhotoAmt 0->7, 23 immutable traits locked): "
         f"{sweep_probs[0]*100:.2f}% -> {sweep_probs[-1]*100:.2f}% (0 inversions; model-based what-if, Fee intentionally unconstrained)"
     )
-
-    # Keep public score_pet callable for live CPU timing check in Section 5 (no private helper access)
     bench_fn = lambda: web_eng.score_pet({"pet_id": pet_id, "sim_photo_amt": 0})
 elif standalone_model_bundle is not None:
     bst = standalone_model_bundle["booster"]
     c_cal, b_cal = standalone_model_bundle["cal"]
     X_va_df, va_idx, full_cols, imm_set = standalone_model_bundle["val_pack"]
-    # Pick a 0-photo validation pet with COMPLETE feature vector (zero zero-filling!)
     zero_mask = X_va_df["PhotoAmt"] == 0
     pick_pos = int(np.where(zero_mask)[0][0]) if zero_mask.any() else 0
     pet_row = X_va_df.iloc[pick_pos].copy()
@@ -957,7 +1060,7 @@ elif standalone_model_bundle is not None:
 
     shap_vals = bst.predict(pet_row.to_numpy(dtype=np.float64).reshape(1, -1), pred_contrib=True)[0][:-1]
     top_idx = np.argsort(-np.abs(shap_vals))[:6]
-    print(f"Top-6 Exact TreeSHAP Drivers for Standalone Val PetID={pet_id} (Complete Feature Vector):")
+    print(f"Top-6 Exact TreeSHAP Drivers for Standalone 50-Feat Val PetID={pet_id} (Complete Feature Vector):")
     for idx in top_idx:
         fn = full_cols[int(idx)]
         grp = "immutable" if fn in imm_set else "modifiable"
@@ -972,7 +1075,7 @@ elif standalone_model_bundle is not None:
         sweep_probs.append(float(1.0 / (1.0 + np.exp(-np.clip(c_cal * raw_m + b_cal, -30, 30)))))
     assert np.all(np.diff(sweep_probs) <= 1e-6), "Monotonicity violation!"
     print(
-        f"\\n[PASS] Standalone Complete-Feature Monotone Sweep on {pet_id} (PhotoAmt 0->7): "
+        f"\\n[PASS] Standalone 50-Feat Monotone Sweep on {pet_id} (PhotoAmt 0->7): "
         f"{sweep_probs[0]*100:.2f}% -> {sweep_probs[-1]*100:.2f}% (0 inversions)"
     )
     vec_arr = pet_row.to_numpy(dtype=np.float64).reshape(1, -1)
@@ -994,7 +1097,7 @@ To keep shelter operations financially sustainable (and compete for the separate
   3. *Live Deployed Cloud VPS Container (`sf-us`, 1.0 vCPU / 1 GiB RAM Docker, `mode=live_ml`)*: **`46.58 ms`** p50 `POST /api/score/pet`, **`~1.26 s`** dual-pass `POST /api/score/photo` with auto-enhance & non-self twins (well within the `10 s` SLA), **`281.8 MB`** live container RSS.
 - **Per-1,000-Active-User Cost, Payment Path & Demo Disclosure**:
   - **Hosting**: **`$6.00/mo`** per 1,000 active users on a 1 vCPU / 1 GiB DigitalOcean CPU VPS (`RM 26.70/mo` @ `4.45 MYR/USD`, `$0.00/req` local ML inference; optional Hugging Face Spaces Docker build).
-  - **Payment & Break-Even Math**: Under Stripe Malaysia domestic card pricing (`3% + RM 1.00`), a `RM 25` deworming micro-gift nets **`RM 23.25`**, so **`2` gifts/month (`RM 46.50`)** cover the `RM 26.70/mo` server (under the UI's editable `2.5%` local FPX default, each `RM 25` gift nets `RM 24.38`, also `2` gifts/month). By contrast, an illustrative cloud LLM wrapper serving `1,000` active users × `5` vision+copy calls/month (`5,000` calls @ `$0.036/call`) costs **`$180/mo` (`RM 801/mo`)**—a **96.7% hosting cost reduction**.
+  - **Payment & Break-Even Math**: Under Stripe Malaysia domestic card pricing (`3% + RM 1.00`), a `RM 25` deworming micro-gift nets **`RM 23.25`**, so **`2` gifts/month (`RM 46.50`)** cover the `RM 26.70/mo` server (under the UI's hypothetical `2.5%` local FPX default, each `RM 25` gift nets `RM 24.38`, also `2` gifts/month). By contrast, an illustrative cloud LLM wrapper serving `1,000` active users × `5` vision+copy calls/month (`5,000` calls @ `$0.036/call`) costs **`$180/mo` (`RM 801/mo`)**—a **96.7% hosting cost reduction**—and an illustrative `$75/mo` T4 GPU VM assumption costs `RM 333.75/mo`.
   - **Prototype Disclosure**: The hackathon demo's SQLite WAL ledger records **simulated pledges only** (no live money movement). Production PetFinder.my rollout replaces the pledge endpoint with verified **Stripe Malaysia / FPX / DuitNow / Billplz** webhook settlement directly into registered shelter accounts.
 """
         )
@@ -1037,7 +1140,7 @@ vps_usd = 6.00
 fx_myr = 4.45
 vps_rm = round(vps_usd * fx_myr, 2)
 stripe_net_rm = round(25.0 * (1.0 - 0.03) - 1.00, 2)  # Stripe MY domestic card: 3% + RM 1.00
-fpx_net_rm = round(25.0 * (1.0 - 0.025), 2)            # Editable UI FPX default: 2.5%
+fpx_net_rm = round(25.0 * (1.0 - 0.025), 2)            # Hypothetical UI FPX default: 2.5%
 
 econ_df = pd.DataFrame([
     {
@@ -1045,21 +1148,21 @@ econ_df = pd.DataFrame([
         "Monthly USD": "$6.00",
         "Monthly MYR (@4.45)": f"RM {vps_rm:.2f}",
         "Break-Even (Stripe MY 3%+RM1 -> RM23.25 net)": f"{int(np.ceil(vps_rm / stripe_net_rm))} gifts/mo",
-        "Break-Even (FPX 2.5% -> RM24.38 net)": f"{int(np.ceil(vps_rm / fpx_net_rm))} gifts/mo",
+        "Break-Even (Hypothetical FPX 2.5% -> RM24.38 net)": f"{int(np.ceil(vps_rm / fpx_net_rm))} gifts/mo",
     },
     {
-        "Architecture (per 1,000 active users/mo)": "Managed GPU Micro-Instance (T4/L4 baseline)",
+        "Architecture (per 1,000 active users/mo)": "Illustrative $75/mo T4 GPU VM (assumed)",
         "Monthly USD": "$75.00",
         "Monthly MYR (@4.45)": "RM 333.75",
         "Break-Even (Stripe MY 3%+RM1 -> RM23.25 net)": f"{int(np.ceil(333.75 / stripe_net_rm))} gifts/mo",
-        "Break-Even (FPX 2.5% -> RM24.38 net)": f"{int(np.ceil(333.75 / fpx_net_rm))} gifts/mo",
+        "Break-Even (Hypothetical FPX 2.5% -> RM24.38 net)": f"{int(np.ceil(333.75 / fpx_net_rm))} gifts/mo",
     },
     {
-        "Architecture (per 1,000 active users/mo)": "Cloud LLM Wrapper (1k users x 5 calls @ $0.036)",
+        "Architecture (per 1,000 active users/mo)": "Illustrative Cloud LLM Wrapper (1k users x 5 calls @ $0.036)",
         "Monthly USD": "$180.00",
         "Monthly MYR (@4.45)": "RM 801.00",
         "Break-Even (Stripe MY 3%+RM1 -> RM23.25 net)": f"{int(np.ceil(801.00 / stripe_net_rm))} gifts/mo",
-        "Break-Even (FPX 2.5% -> RM24.38 net)": f"{int(np.ceil(801.00 / fpx_net_rm))} gifts/mo",
+        "Break-Even (Hypothetical FPX 2.5% -> RM24.38 net)": f"{int(np.ceil(801.00 / fpx_net_rm))} gifts/mo",
     },
 ])
 print("\\n--- Transparent Monthly Hosting & Break-Even Economics (per 1,000 Active Users) ---")

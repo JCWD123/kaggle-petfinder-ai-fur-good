@@ -409,7 +409,6 @@ def make_chart_2_ml_rigor() -> Path:
             req2 = {"pet_id": pid, "sim_photo_amt": int(p_amt)}
             if p_amt > 0:
                 req2["sim_pawpularity_score"] = 68.0
-                req2["photo_blur_prob"] = 0.04
             r2 = web_engine.score_pet(req2)
             s2_vals.append(r2["counterfactual"]["simulated_prob"] * 100.0)
         probs_photo_only.append(float(np.mean(s1_vals)))
@@ -425,7 +424,7 @@ def make_chart_2_ml_rigor() -> Path:
         marker="o",
         lw=2.3,
         color=C_FOREST,
-        label="Top-200: PhotoAmt + Clinic Target (Paw=68, Blur=0.04)",
+        label="Top-200: PhotoAmt + Paw=68 (sync blur 0.020–0.036)",
     )
     ax.plot(
         photo_grid,
@@ -442,13 +441,13 @@ def make_chart_2_ml_rigor() -> Path:
     ax.set_ylabel("Model-Predicted Long-Stay Risk (%)")
     ax.set_title("C. Full 87-Feat What-If Sweep (Serving Engine)")
     ax.grid(True, zorder=0)
-    ax.legend(loc="upper right", fontsize=7.0, frameon=True, facecolor=C_CANVAS, edgecolor=C_HAIRLINE)
+    ax.legend(loc="upper right", fontsize=6.8, frameon=True, facecolor=C_CANVAS, edgecolor=C_HAIRLINE)
     drop_pp = probs_photo_clinic[0] - probs_photo_clinic[-1]
     ax.annotate(
-        f"Model-based what-if: −{drop_pp:.1f} pp (0→7 photos)\n15 listing levers monotone · Fee unconstrained",
+        f"Model-based what-if: −{drop_pp:.1f} pp (Paw=68 sync scaling)\n15 listing levers monotone · Fee unconstrained",
         xy=(7, probs_photo_clinic[-1]),
-        xytext=(0.35, 16.5),
-        fontsize=7.3,
+        xytext=(0.25, 16.5),
+        fontsize=7.1,
         fontweight="bold",
         color=C_FOREST,
         bbox=dict(boxstyle="round,pad=0.28", facecolor=C_SUBTLE, edgecolor=C_FOREST, lw=0.8),
@@ -544,8 +543,8 @@ def make_chart_3_economics() -> Path:
     style_axis(ax)
     stacks = [
         "FurFund Studio\n1 GiB CPU VPS\n(\\$0/req · 1k users)",
-        "Managed GPU\nMicro-Instance\n(T4/L4 baseline)",
-        "Cloud LLM API\n(1k users × 5 calls\n@ \\$0.036/call)",
+        "Illustrative\nT4 GPU VM\n(assumed \\$75/mo)",
+        "Illustrative LLM\n(1k users × 5 calls\n@ \\$0.036/call)",
     ]
     costs_usd = [6.0, 75.0, 180.0]
     cols = [C_FOREST, C_WATCH, C_URGENT]

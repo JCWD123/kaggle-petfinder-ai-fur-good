@@ -1,6 +1,6 @@
 # FurFund Studio — Demo Video Storyboard & Narration Script (`2:25` Target, Hard Cap `<= 3:00`)
 
-> **Target Runtime**: **`2:20`** (strictly `<= 3:00`; **224 raw spoken words** / ~285 expanded spoken words ≈ **2:00–2:15** at 145 wpm with natural UI pauses)
+> **Target Runtime**: **`2:25`** (strictly `<= 3:00`; **228 raw spoken words** / ~290 expanded spoken words ≈ **2:05–2:20** at 145 wpm with natural UI pauses)
 > **Resolution**: `1920×1080` (or `1440×900` crisp daylight capture), live `mode=live_ml` FurFund Studio instance.
 > **Demo Guarantee**: Showcases the **zero-upload judge flow** across preloaded real shelter cohorts plus a live photo upload, honest multi-tier CPU latency, and simulated-pledge disclosure.
 
@@ -18,8 +18,8 @@
 ### Scene 1 — Hook & Observational Funding Gap (`0:00 – 0:22` · 22s)
 - **Visual**: Open on `cover_image_16x9.png` (4s), then cut to `eda_invisible_pets_and_simpsons_paradox.png` highlighting `62.46%` vs `17.43%` (3.6× observational gap).
 - **On-Screen Callouts**: `14,993 Pets · 5,595 Rescuers · 27.99% Long-Stay` | `0 Photos: 62.46% vs 7+ Photos: 17.43% (3.6× Observational Gap)`
-- **Narration (40 words)**:
-  > "Across fifteen thousand PetFinder.my listings, twenty-eight percent of shelter pets wait over one hundred days—especially adult, injured, and mixed-breed animals. Listings with seven photos show a three-point-six-fold lower observational long-stay rate. **FurFund Studio** turns that gap into low-cost fundraising."
+- **Narration (42 words)**:
+  > "Across fifteen thousand PetFinder.my listings, twenty-eight percent of shelter pets wait over one hundred days—especially adult, injured, and mixed-breed animals. Listings with seven or more photos show a three-point-six-fold lower observational long-stay rate. **FurFund Studio** turns that gap into low-cost fundraising."
 
 ---
 
@@ -27,7 +27,7 @@
 - **Visual**: Live browser at `/` (**Shelter Triage** — matches `assets/01_shelter_triage.png`).
 - **Exact Click Path**:
   1. Point to the top navbar live badge (`CPU Ready · $0 GPU · LIVE ML`).
-  2. Filter high-risk pets (`>= 35%`), highlight the **Invisible Pet Funding Queue** ranked by *Calibrated Long-Stay Risk × Monthly RM Care Cost*, and click **"Uplift Studio"** on featured pet **Mocha**.
+  2. Use the **`35%` minimum-risk filter slider** (highlighting pets carrying the **`45%+` High Risk badge**), inspect the **Invisible Pet Funding Queue** ranked by *Calibrated Long-Stay Risk × Monthly RM Care Cost*, and click **"Uplift Studio"** on featured pet **Mocha**.
 - **On-Screen Callouts**: `Loop 1: Zero-Upload Judge Flow · Calibrated Risk × Monthly RM Care Cost`
 - **Narration (42 words)**:
   > "Judges can test everything with zero uploads. On **Shelter Triage**, our eighty-seven-feature LightGBM model scores every pet strictly out-of-fold and ranks overlooked animals by long-stay risk times projected Ringgit care cost. Let's open **Mocha** directly in the **Uplift Studio**."
@@ -52,8 +52,8 @@
   1. On **Tab A · Sponsor Pet**, click **"Fund RM 25"** (Deworming) -> show the simulated SQLite WAL **Transparent Impact Receipt**.
   2. Switch to **Tab B · Glow-Up Charity**, click a preloaded sample (or upload local pet JPEG) -> show free ONNX collectible card, optional `RM 5–10` HD unlock, and 3 visually matched non-self **Shelter Twins** (`[5310, 64]` `64-d` cosine index).
 - **On-Screen Callouts**: `Loop 3: Itemized RM 25–180 Care Bills (Simulated Demo Pledges)` | `64-d Cosine Match -> Non-Self Shelter Twins`
-- **Narration (47 words)**:
-  > "On **Donor Micro-Sponsor**, itemized Ringgit care bills replace vague giving—recording simulated demo pledges in SQLite with instant receipts, ready for Stripe Malaysia, FPX, or DuitNow webhooks in production. Under **Glow-Up Charity**, pet owners score their own pet photo and match three visually similar high-risk **Shelter Twins**."
+- **Narration (49 words)**:
+  > "On **Donor Micro-Sponsor**, itemized Ringgit care bills replace vague giving—recording simulated demo pledges in SQLite with instant receipts, ready for Stripe Malaysia, FPX, or DuitNow webhooks in production. Under **Glow-Up Charity**, pet owners score their own pet photo and match three visually similar elevated- or high-risk **Shelter Twins**."
 
 ---
 
@@ -68,4 +68,4 @@
 
 ---
 
-**Verified Spoken Word Count**: **224 raw words** (~285 expanded spoken words ≈ **2:00–2:15** at 145 wpm + UI transitions -> **~2:20 total**, comfortably under the 3:00 cap).
+**Verified Spoken Word Count**: **228 raw words** (~290 expanded spoken words ≈ **2:05–2:20** at 145 wpm + UI transitions -> **~2:25 total**, comfortably under the 3:00 cap).

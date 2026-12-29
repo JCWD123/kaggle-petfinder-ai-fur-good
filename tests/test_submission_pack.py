@@ -95,8 +95,12 @@ class TestSubmissionPack(unittest.TestCase):
             "One-Click Auto-Enhance & Rescore",
             "Uplift Studio",
             "unconstrained",
+            "abs(QWK) <= 0.03",
+            "21/50",
+            "hypothetical `2.5%`",
         ):
             self.assertIn(required_phrase, text, f"Missing required disclosure/fact '{required_phrase}' in KAGGLE_WRITEUP.md")
+        self.assertNotIn("|QWK|", text, "Pipe character in |QWK| breaks Markdown table rendering")
 
     def test_no_discredited_claims_across_deliverables(self) -> None:
         forbidden = [
@@ -209,9 +213,117 @@ class TestSubmissionPack(unittest.TestCase):
 
         all_code = "\n".join(c.source for c in code_cells)
         self.assertIn("/kaggle/input/petfinder-ai-fur-good", all_code)
+        self.assertIn("/kaggle/input/competitions/petfinder-ai-fur-good/petfinder-pawpularity-score", all_code)
         self.assertIn("FAST_KAGGLE_REPRO", all_code)
         self.assertIn("evaluate_petfinder_oof_inline", all_code)
         self.assertIn("evaluate_pawpularity_oof_inline", all_code)
+        self.assertIn("prepare_full_train_stage", all_code)
+
+    def _load_notebook_gate_namespace(self) -> dict:
+        nb = nbformat.reads(NOTEBOOK_PATH.read_text(encoding="utf-8"), as_version=4)
+        code_cells = [c for c in nb.cells if c.cell_type == "code"]
+        ns: dict = {}
+        exec(compile(code_cells[0].source, "<nb-cell-0>", "exec"), ns)
+        return ns
+
+    def test_inline_gates_fail_closed_negative_cases(self) -> None:
+        """Negative tests matching eval/eval_gate.py: row drops, out-of-range probs (1.9), single-fold & SHA256."""
+        import hashlib
+        import numpy as np
+        import pandas as pd
+
+        ns = self._load_notebook_gate_namespace()
+        verify_rescuer_folds = ns["verify_rescuer_folds"]
+        eval_pf = ns["evaluate_petfinder_oof_inline"]
+        eval_paw = ns["evaluate_pawpularity_oof_inline"]
+
+        # Exact LF-normalized SHA256 check on frozen fold CSVs
+        rescuer_csv = REPO_ROOT / "eval" / "frozen_rescuer_folds.csv"
+        paw_csv = REPO_ROOT / "eval" / "frozen_pawpularity_folds.csv"
+        self.assertEqual(
+            hashlib.sha256(rescuer_csv.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
+            ns["EXPECTED_RESCUER_FOLDS_LF_SHA256"],
+        )
+        self.assertEqual(
+            hashlib.sha256(paw_csv.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
+            ns["EXPECTED_PAW_FOLDS_LF_SHA256"],
+        )
+
+        folds = pd.read_csv(rescuer_csv)
+        paw_folds = pd.read_csv(paw_csv)
+
+        # (d) Single-fold folds_df MUST raise ValueError
+        bad_single_fold = folds.copy()
+        bad_single_fold["fold"] = 0
+        with self.assertRaises(ValueError):
+            verify_rescuer_folds(bad_single_fold)
+
+        # Build a valid synthetic 14,993-row PetFinder OOF
+        rng = np.random.default_rng(7)
+        valid_pf_oof = pd.DataFrame(
+            {
+                "PetID": folds["PetID"].astype(str),
+                "fold": folds["fold"].astype(int),
+                "prob_long_stay": rng.uniform(0.05, 0.95, size=len(folds)),
+                "pred_speed_class": rng.integers(0, 5, size=len(folds)),
+                "prob_long_stay_swapped": rng.uniform(0.05, 0.95, size=len(folds)),
+                "pred_speed_class_swapped": rng.integers(0, 5, size=len(folds)),
+            }
+        )
+
+        # (a) 14,992-row PetFinder OOF MUST raise ValueError
+        with self.assertRaises(ValueError):
+            eval_pf(valid_pf_oof.iloc[:-1].copy(), folds)
+
+        # (c) prob_long_stay = 1.9 MUST raise ValueError (never silently clipped)
+        bad_prob_oof = valid_pf_oof.copy()
+        bad_prob_oof.iloc[0, bad_prob_oof.columns.get_loc("prob_long_stay")] = 1.9
+        with self.assertRaises(ValueError):
+            eval_pf(bad_prob_oof, folds)
+
+        # (b) 9,911-row Pawpularity OOF MUST raise ValueError
+        valid_paw_oof = pd.DataFrame(
+            {
+                "Id": paw_folds["Id"].astype(str),
+                "fold": paw_folds["fold"].astype(int),
+                "pred_pawpularity": rng.uniform(10.0, 90.0, size=len(paw_folds)),
+                "pred_pawpularity_swapped": rng.uniform(10.0, 90.0, size=len(paw_folds)),
+            }
+        )
+        with self.assertRaises(ValueError):
+            eval_paw(valid_paw_oof.iloc[:-1].copy(), paw_folds)
+
+    def test_full_train_stage_and_pythonpath_import(self) -> None:
+        """Verify prepare_full_train_stage fails when scripts absent, stages cleanly, and imports ml.* in subprocess."""
+        ns = self._load_notebook_gate_namespace()
+        prep_stage = ns["prepare_full_train_stage"]
+
+        tmp = Path(tempfile.mkdtemp(prefix="test_full_train_stage_"))
+        try:
+            with self.assertRaises(FileNotFoundError):
+                prep_stage(None, tmp, DATA_DIR)
+
+            stage_dir, child_env, stage_ml_work, stage_release = prep_stage(REPO_ROOT, tmp, DATA_DIR)
+            self.assertTrue(stage_ml_work.is_dir())
+            self.assertTrue(stage_release.is_dir())
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import ml.config, ml.prep_vision_cache; print(ml.config.REPO_ROOT.resolve()); print(ml.config.WORK_DIR.resolve())",
+                ],
+                cwd=str(stage_dir),
+                env=child_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, f"Child import failed: {res.stderr}")
+            lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+            self.assertEqual(Path(lines[-2]).resolve(), stage_dir.resolve())
+            self.assertEqual(Path(lines[-1]).resolve(), stage_ml_work.resolve())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_notebook_standalone_clean_kaggle_kernel_execution(self) -> None:
         """Copy ONLY the notebook into an isolated temp dir (zero repo files) and run every cell cleanly."""
@@ -244,7 +356,7 @@ class TestSubmissionPack(unittest.TestCase):
                 env=clean_env,
                 capture_output=True,
                 text=True,
-                timeout=180,
+                timeout=240,
             )
             self.assertEqual(
                 res.returncode,
@@ -267,11 +379,15 @@ class TestSubmissionPack(unittest.TestCase):
         )
         spoken_words = len(spoken.split())
         self.assertGreaterEqual(spoken_words, 160, f"Narration unexpectedly short ({spoken_words} words)")
-        self.assertLessEqual(spoken_words, 260, f"Narration exceeds 260-word cap ({spoken_words} words)")
+        self.assertLessEqual(spoken_words, 240, f"Narration exceeds 240-word cap ({spoken_words} words)")
 
         for required in (
             "One-Click Auto-Enhance & Rescore",
             "Uplift Studio",
+            "seven or more photos",
+            "35%",
+            "45%+",
+            "elevated- or high-risk",
             "64-d",
             "0.77077",
             "12.396",

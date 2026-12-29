@@ -166,12 +166,12 @@ def compose_cover_image(triage_png: Path, studio_png: Path, glow_png: Path) -> P
         spacing=7,
     )
 
-    # 4 Verified KPI Metric Cards (2x2 grid)
+    # 4 Verified KPI Metric Cards (2x2 grid — honest offline vs live VPS attribution & fold vs student distinction)
     kpis = [
         ("0.77077", "5-Fold RescuerID ROC-AUC", "+0.03724 lift · ECE 0.00905", (31, 111, 84)),
-        ("18.82208", "INT8 ONNX Pawpularity RMSE", "12-diag AUC 0.87044 · 5.901 MB", (200, 90, 50)),
-        ("26.77 ms", "CPU End-to-End p50 Latency", "12.396 MB bundle · 226.5 MB RSS", (31, 36, 33)),
-        ("$6 / mo", "1 GiB CPU VPS ($0.00/req)", "RM 26.70/mo · 2-gift break-even", (184, 50, 39)),
+        ("18.82208", "5-Fold INT8 ONNX OOF RMSE", "12-diag 0.87044 · 5.90 MB student", (200, 90, 50)),
+        ("46.58 ms", "Live 1-vCPU VPS Triage p50", "Offline sum 26.77 ms · 12.40 MB", (31, 36, 33)),
+        ("$6 / mo", "1 GiB CPU VPS / 1k Users", "RM 26.70/mo · $0/req · 2-gift ROI", (184, 50, 39)),
     ]
     f_kpi_val = load_font(34, bold=True, mono=True)
     f_kpi_lbl = load_font(16, bold=True)
