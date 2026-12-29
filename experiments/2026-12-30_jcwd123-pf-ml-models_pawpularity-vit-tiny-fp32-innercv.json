@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-30_jcwd123-pf-ml-models_pawpularity-vit-tiny-fp32-innercv",
+  "date": "2026-12-30",
+  "branch": "JCWD123/pf-ml-models",
+  "commit": "6fdcd2d",
+  "bottleneck": "5-fold ViT-Tiny FP32 with strict 12% inner-val selection (zero outer peeking) and B=1 exact SwapGuard parity (diff=0.0)",
+  "command": "D:\\minianaconda\\envs\\nanogpt\\python.exe src/ml/train_pawpularity.py --epochs 6 --batch-size 64 --backbone-lr 4e-5 --head-lr 6e-4",
+  "split": "frozen_pawpularity_5fold_skf",
+  "primary_metric": "rmse",
+  "primary_value": 18.63939,
+  "baseline_id": null,
+  "delta_vs_baseline": null,
+  "swapguard_value": 0.00381,
+  "swapguard_max": 0.04,
+  "swapguard_pass": true,
+  "wall_s": 734.38,
+  "peak_vram_mb": 1346.5,
+  "status": "baseline",
+  "oof_artifact": ".local/ml_work/oof_pawpularity_pytorch.parquet",
+  "eval_command": "D:\\minianaconda\\python.exe eval/eval_gate.py --pawpularity-oof .local/ml_work/oof_pawpularity_pytorch.parquet --json",
+  "measurement_scope": "wall_s=script-internal 5-fold+student training time; peak_vram_mb=torch.cuda.max_memory_allocated() inside train_pawpularity.py",
+  "secondary_metrics": {
+    "mae": 13.46995,
+    "r2": 0.18057,
+    "pearson_r": 0.44338,
+    "diag_mean_roc_auc": 0.87387,
+    "swap_rmse": 23.59189,
+    "swap_arm_parity_max_diff": 0.0
+  }
+}

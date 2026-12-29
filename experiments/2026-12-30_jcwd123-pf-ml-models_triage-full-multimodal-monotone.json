@@ -1,0 +1,47 @@
+{
+  "id": "2026-12-30_jcwd123-pf-ml-models_triage-full-multimodal-monotone",
+  "date": "2026-12-30",
+  "branch": "JCWD123/pf-ml-models",
+  "commit": "6fdcd2d",
+  "bottleneck": "87-feat monotone LightGBM (tabular + pure-JSON TF-IDF/SVD + sentiment + B=1 ONNX/OpenCV) +0.03724 ROC-AUC CI95 [0.02639, 0.04631]",
+  "command": "D:\\minianaconda\\python.exe src/ml/train_triage.py --mode all",
+  "split": "frozen_rescuer_5fold_sgkf",
+  "primary_metric": "roc_auc",
+  "primary_value": 0.77077,
+  "baseline_id": "2026-12-30_jcwd123-pf-ml-models_triage-immutable-baseline",
+  "delta_vs_baseline": 0.03724,
+  "swapguard_value": 0.50668,
+  "swapguard_max": 0.53,
+  "swapguard_pass": true,
+  "wall_s": 148.43,
+  "peak_vram_mb": null,
+  "status": "pass",
+  "oof_artifact": ".local/ml_work/oof_full.parquet",
+  "eval_command": "D:\\minianaconda\\python.exe eval/eval_gate.py --petfinder-oof .local/ml_work/oof_full.parquet --immutable-oof .local/ml_work/oof_immutable.parquet --json",
+  "measurement_scope": "wall_s=5-fold full multimodal CV inside train_triage.py (total script wall including immutable CV + final bundle export + standalone benchmark = 322.87s)",
+  "secondary_metrics": {
+    "pr_auc": 0.55879,
+    "qwk": 0.40331,
+    "brier": 0.16349,
+    "ece": 0.00905,
+    "swap_qwk": 0.01535,
+    "modifiable_lift_roc_auc": 0.03724,
+    "modifiable_lift_roc_ci95": [
+      0.02639,
+      0.04631
+    ],
+    "modifiable_lift_pr_auc": 0.05158,
+    "modifiable_lift_pr_ci95": [
+      0.03508,
+      0.06739
+    ],
+    "mod_swapped_roc_auc": 0.66258,
+    "counterfactual_guard_pass": true,
+    "live_surrogate_roc_auc": 0.76962,
+    "live_surrogate_qwk": 0.4023,
+    "bundle_mb": 12.396,
+    "cpu_p50_ms": 26.77,
+    "cpu_p95_ms": 31.61,
+    "rss_ram_mb": 226.5
+  }
+}

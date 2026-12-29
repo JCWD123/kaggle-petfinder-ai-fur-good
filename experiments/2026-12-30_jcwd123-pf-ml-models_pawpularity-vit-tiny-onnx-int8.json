@@ -1,0 +1,32 @@
+{
+  "id": "2026-12-30_jcwd123-pf-ml-models_pawpularity-vit-tiny-onnx-int8",
+  "date": "2026-12-30",
+  "branch": "JCWD123/pf-ml-models",
+  "commit": "6fdcd2d",
+  "bottleneck": "Exact 5-fold INT8 QUInt8 ONNX OOF at B=1 matching deployed 5.901 MB CPU model (quant delta +0.18269 RMSE, SwapGuard diff=0.0)",
+  "command": "D:\\minianaconda\\python.exe src/ml/export_vision_and_extract.py",
+  "split": "frozen_pawpularity_5fold_skf",
+  "primary_metric": "rmse",
+  "primary_value": 18.82208,
+  "baseline_id": "2026-12-30_jcwd123-pf-ml-models_pawpularity-vit-tiny-fp32-innercv",
+  "delta_vs_baseline": 0.18269,
+  "swapguard_value": 0.00453,
+  "swapguard_max": 0.04,
+  "swapguard_pass": true,
+  "wall_s": 233.03,
+  "peak_vram_mb": null,
+  "status": "pass",
+  "oof_artifact": ".local/ml_work/oof_pawpularity_onnx.parquet",
+  "eval_command": "D:\\minianaconda\\python.exe eval/eval_gate.py --pawpularity-oof .local/ml_work/oof_pawpularity_onnx.parquet --json",
+  "measurement_scope": "wall_s=5-fold ONNX export+quantize+B=1 CPU OOF evaluation inside export_vision_and_extract.py (total script wall including 14,652-image extraction = 381.92s)",
+  "secondary_metrics": {
+    "mae": 13.9838,
+    "r2": 0.16443,
+    "pearson_r": 0.43576,
+    "diag_mean_roc_auc": 0.87044,
+    "swap_rmse": 23.72443,
+    "swap_arm_parity_max_diff": 0.0,
+    "onnx_size_mb": 5.901,
+    "cpu_p50_ms": 15.95
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "id": "2026-12-30_jcwd123-pf-ml-models_triage-immutable-baseline",
+  "date": "2026-12-30",
+  "branch": "JCWD123/pf-ml-models",
+  "commit": "6fdcd2d",
+  "bottleneck": "Immutable-only 23-feature LightGBM baseline on frozen RescuerID 5-fold CV (Anti-Simpson-Paradox reference)",
+  "command": "D:\\minianaconda\\python.exe src/ml/train_triage.py --mode immutable",
+  "split": "frozen_rescuer_5fold_sgkf",
+  "primary_metric": "roc_auc",
+  "primary_value": 0.73352,
+  "baseline_id": null,
+  "delta_vs_baseline": null,
+  "swapguard_value": 0.51111,
+  "swapguard_max": 0.53,
+  "swapguard_pass": true,
+  "wall_s": 111.86,
+  "peak_vram_mb": null,
+  "status": "baseline",
+  "oof_artifact": ".local/ml_work/oof_immutable.parquet",
+  "eval_command": "D:\\minianaconda\\python.exe eval/eval_gate.py --petfinder-oof .local/ml_work/oof_immutable.parquet --json",
+  "measurement_scope": "wall_s=5-fold immutable baseline CV inside train_triage.py",
+  "secondary_metrics": {
+    "pr_auc": 0.50721,
+    "qwk": 0.36174,
+    "brier": 0.17344,
+    "ece": 0.0073,
+    "swap_qwk": 0.01681
+  }
+}
