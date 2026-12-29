@@ -81,25 +81,44 @@ def export_and_quantize_checkpoint(pt_path: Path, out_onnx: Path, tmp_fp32: Path
     tmp_fp32.unlink(missing_ok=True)
 
 
-def run_onnx_on_indices(
-    sess: ort.InferenceSession,
+def run_onnx_b1_parallel(
+    onnx_path: Path,
     images: np.ndarray,
     indices: np.ndarray,
-    batch_size: int = 64,
+    n_workers: int = 4,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Deterministic single-crop ONNX CPU inference on cached uint8 RGB images."""
-    mean_a = np.array(IMAGENET_MEAN, dtype=np.float32).reshape(1, 1, 1, 3)
-    std_a = np.array(IMAGENET_STD, dtype=np.float32).reshape(1, 1, 1, 3)
-    paws = []
-    diags = []
-    for st in range(0, len(indices), batch_size):
-        bi = indices[st : st + batch_size]
-        xb = (images[bi].astype(np.float32) / 255.0 - mean_a) / std_a
-        xb = np.transpose(xb, (0, 3, 1, 2)).astype(np.float32)
-        p_out, d_logits, _ = sess.run(None, {"pixel_values": xb})
-        paws.append(np.clip(p_out.reshape(-1), 0.0, 100.0))
-        diags.append(1.0 / (1.0 + np.exp(-np.clip(d_logits, -30.0, 30.0))))
-    return np.concatenate(paws, axis=0), np.concatenate(diags, axis=0)
+    """Deterministic single-sample (B=1) ONNX CPU inference matching live serving bit-for-bit.
+
+    Running B=1 ensures DynamicQuantizeLinear activation scales depend strictly on the single
+    image itself (zero cross-sample batch dependence -> exact 0.0 SwapGuard arm parity and
+    bit-exact catalog-to-live serving parity).
+    """
+    mean_a = np.array(IMAGENET_MEAN, dtype=np.float32).reshape(1, 1, 3)
+    std_a = np.array(IMAGENET_STD, dtype=np.float32).reshape(1, 1, 3)
+    chunks = np.array_split(indices, n_workers)
+
+    def _worker(sub_idx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 2
+        so.inter_op_num_threads = 1
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess = ort.InferenceSession(str(onnx_path), sess_options=so, providers=["CPUExecutionProvider"])
+        p_out = np.empty(len(sub_idx), dtype=np.float32)
+        d_out = np.empty((len(sub_idx), len(PAWPULARITY_DIAG_COLS)), dtype=np.float32)
+        for k, idx in enumerate(sub_idx):
+            x = (images[int(idx)].astype(np.float32) / 255.0 - mean_a) / std_a
+            x = np.transpose(x, (2, 0, 1))[None, ...].astype(np.float32)
+            paw, diag_logits, _ = sess.run(None, {"pixel_values": x})
+            p_out[k] = float(np.clip(paw.reshape(-1)[0], 0.0, 100.0))
+            d_out[k] = 1.0 / (1.0 + np.exp(-np.clip(diag_logits.reshape(-1), -30.0, 30.0)))
+        return p_out, d_out
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
+        parts = list(ex.map(_worker, chunks))
+    return (
+        np.concatenate([p[0] for p in parts], axis=0),
+        np.concatenate([p[1] for p in parts], axis=0),
+    )
 
 
 def evaluate_5fold_onnx_oof() -> dict[str, object]:
@@ -116,11 +135,6 @@ def evaluate_5fold_onnx_oof() -> dict[str, object]:
     oof_paw_swapped = np.zeros(n, dtype=np.float32)
     oof_diag = np.zeros((n, len(PAWPULARITY_DIAG_COLS)), dtype=np.float32)
 
-    so = ort.SessionOptions()
-    so.intra_op_num_threads = 8
-    so.inter_op_num_threads = 1
-    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-
     for f in range(5):
         fold_pt = WORK_DIR / f"pawpularity_fold{f}.pt"
         if not fold_pt.exists():
@@ -129,15 +143,14 @@ def evaluate_5fold_onnx_oof() -> dict[str, object]:
         tmp_q8 = WORK_DIR / f"tmp_fold{f}_q8.onnx"
         export_and_quantize_checkpoint(fold_pt, tmp_q8, tmp_fp32)
 
-        sess = ort.InferenceSession(str(tmp_q8), sess_options=so, providers=["CPUExecutionProvider"])
         va_idx = np.where(folds == f)[0]
-        vp, vd = run_onnx_on_indices(sess, imgs, va_idx, batch_size=64)
-        sp, _ = run_onnx_on_indices(sess, imgs, perm[va_idx], batch_size=64)
+        vp, vd = run_onnx_b1_parallel(tmp_q8, imgs, va_idx, n_workers=4)
+        sp, _ = run_onnx_b1_parallel(tmp_q8, imgs, perm[va_idx], n_workers=4)
         oof_paw[va_idx] = vp
         oof_diag[va_idx] = vd
         oof_paw_swapped[va_idx] = sp
         tmp_q8.unlink(missing_ok=True)
-        print(f"[onnx_5fold_oof] fold={f} evaluated ({len(va_idx)} images)", flush=True)
+        print(f"[onnx_5fold_oof] fold={f} evaluated at B=1 ({len(va_idx)} images)", flush=True)
 
     # Hard assertion: identical SwapGuard inference in ONNX too (diff < 1e-5 for 100% of rows)
     max_swap_diff = float(np.max(np.abs(oof_paw_swapped - oof_paw[perm])))
@@ -239,16 +252,6 @@ def export_production_onnx(pt_path: Path, out_onnx: Path) -> dict[str, float]:
     return info
 
 
-def _read_and_prep(args: tuple[int, str]) -> tuple[int, np.ndarray | None, tuple[float, ...] | None]:
-    idx, path_str = args
-    bgr = cv2.imread(path_str, cv2.IMREAD_COLOR)
-    if bgr is None:
-        return idx, None, None
-    cv_metrics = compute_opencv_photo_metrics(bgr)
-    tensor = preprocess_bgr_for_onnx(bgr)
-    return idx, tensor, cv_metrics
-
-
 def extract_adoption_vision_features(onnx_path: Path) -> float:
     t0 = time.perf_counter()
     train_df = pd.read_csv(ADOPTION_DATA_DIR / "train" / "train.csv", usecols=["PetID", "PhotoAmt"])
@@ -263,12 +266,6 @@ def extract_adoption_vision_features(onnx_path: Path) -> float:
     has_img = np.zeros(n, dtype=bool)
     relpaths = [""] * n
 
-    so = ort.SessionOptions()
-    so.intra_op_num_threads = 8
-    so.inter_op_num_threads = 1
-    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    sess = ort.InferenceSession(str(onnx_path), sess_options=so, providers=["CPUExecutionProvider"])
-
     existing_tasks: list[tuple[int, str]] = []
     for i, pid in enumerate(pet_ids):
         p = img_dir / f"{pid}-1.jpg"
@@ -276,34 +273,42 @@ def extract_adoption_vision_features(onnx_path: Path) -> float:
             existing_tasks.append((i, str(p)))
             relpaths[i] = f"petfinder-adoption-prediction/train_images/{pid}-1.jpg"
 
-    print(f"[extract_vision] Running ONNX + OpenCV on {len(existing_tasks)}/{n} primary shelter photos...")
-    chunk_size = 256
-    processed = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-        for st in range(0, len(existing_tasks), chunk_size):
-            sub = existing_tasks[st : st + chunk_size]
-            results = list(ex.map(_read_and_prep, sub))
-            valid_idx = []
-            tensors = []
-            for idx, tensor, cvm in results:
-                if tensor is not None and cvm is not None:
-                    valid_idx.append(idx)
-                    tensors.append(tensor)
-                    cv_feats[idx] = cvm
-                    has_img[idx] = True
-            if tensors:
-                batch_x = np.stack(tensors, axis=0)
-                paw_out, diag_logits, emb_out = sess.run(None, {"pixel_values": batch_x})
-                paw_out = np.clip(paw_out.reshape(-1), 0.0, 100.0)
-                diag_p = 1.0 / (1.0 + np.exp(-np.clip(diag_logits, -30.0, 30.0)))
-                emb_norm = emb_out / (np.linalg.norm(emb_out, axis=1, keepdims=True) + 1e-8)
-                for k, idx in enumerate(valid_idx):
-                    paw_scores[idx] = paw_out[k]
-                    diag_probs[idx] = diag_p[k]
-                    embeddings[idx] = emb_norm[k].astype(np.float16)
-            processed += len(sub)
-            if processed % 2560 == 0 or processed == len(existing_tasks):
-                print(f"[extract_vision] {processed}/{len(existing_tasks)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+    print(f"[extract_vision] Running B=1 ONNX + OpenCV on {len(existing_tasks)}/{n} primary shelter photos...")
+    n_workers = 4
+    task_chunks = [existing_tasks[i::n_workers] for i in range(n_workers)]
+
+    def _extract_worker(
+        chunk: list[tuple[int, str]],
+    ) -> list[tuple[int, float, np.ndarray, np.ndarray, tuple[float, ...]]]:
+        so_w = ort.SessionOptions()
+        so_w.intra_op_num_threads = 2
+        so_w.inter_op_num_threads = 1
+        so_w.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess_w = ort.InferenceSession(str(onnx_path), sess_options=so_w, providers=["CPUExecutionProvider"])
+        out_rows = []
+        for idx, path_str in chunk:
+            bgr = cv2.imread(path_str, cv2.IMREAD_COLOR)
+            if bgr is None:
+                continue
+            cvm = compute_opencv_photo_metrics(bgr)
+            x1 = preprocess_bgr_for_onnx(bgr)[None, ...]
+            paw_out, diag_logits, emb_out = sess_w.run(None, {"pixel_values": x1})
+            paw_val = float(np.clip(paw_out.reshape(-1)[0], 0.0, 100.0))
+            diag_p = (1.0 / (1.0 + np.exp(-np.clip(diag_logits.reshape(-1), -30.0, 30.0)))).astype(np.float32)
+            emb = emb_out.reshape(-1)
+            emb = (emb / (float(np.linalg.norm(emb)) + 1e-8)).astype(np.float16)
+            out_rows.append((idx, paw_val, diag_p, emb, cvm))
+        return out_rows
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
+        for worker_rows in ex.map(_extract_worker, task_chunks):
+            for idx, paw_val, diag_p, emb, cvm in worker_rows:
+                paw_scores[idx] = paw_val
+                diag_probs[idx] = diag_p
+                embeddings[idx] = emb
+                cv_feats[idx] = cvm
+                has_img[idx] = True
+    print(f"[extract_vision] Completed {int(has_img.sum())}/{len(existing_tasks)} at B=1 ({time.perf_counter()-t0:.1f}s)", flush=True)
 
     feat_dict: dict[str, object] = {
         "PetID": pet_ids,

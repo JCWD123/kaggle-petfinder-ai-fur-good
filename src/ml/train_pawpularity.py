@@ -125,13 +125,41 @@ def predict_loader_deterministic(
     for x_u8, _, _ in loader:
         x_u8 = x_u8.to(device, non_blocking=True)
         x = gpu_preprocess_and_augment(x_u8, mean, std, training=False)
-        # Strict FP32 evaluation (no bf16 batch-order drift, no asymmetric TTA)
         with torch.amp.autocast("cuda", enabled=False):
             p, d, _ = model(x)
             d_prob = torch.sigmoid(d)
         paw_preds.append(p.squeeze(-1).float().cpu().numpy())
         diag_preds.append(d_prob.float().cpu().numpy())
     return np.concatenate(paw_preds, axis=0), np.concatenate(diag_preds, axis=0)
+
+
+@torch.no_grad()
+def eval_inner_val_loss_and_metrics(
+    model: PawpularityViT,
+    loader: DataLoader,
+    device: torch.device,
+    mean: torch.Tensor,
+    std: torch.Tensor,
+    y_paw_val: np.ndarray,
+    y_diag_val: np.ndarray,
+) -> tuple[float, float, float]:
+    """Evaluate inner validation fold using the exact multi-task objective (zero outer peeking)."""
+    vp, vd = predict_loader_deterministic(model, loader, device, mean, std)
+    rmse = float(root_mean_squared_error(y_paw_val, vp))
+    p_prob = np.clip(vp / 100.0, 1e-5, 1.0 - 1e-5)
+    y_p = np.clip(y_paw_val / 100.0, 1e-5, 1.0 - 1e-5)
+    bce_paw = float(-np.mean(y_p * np.log(p_prob) + (1.0 - y_p) * np.log(1.0 - p_prob)))
+    mse_paw = float(np.mean((p_prob - y_p) ** 2))
+    vd_c = np.clip(vd, 1e-5, 1.0 - 1e-5)
+    bce_diag = float(-np.mean(y_diag_val * np.log(vd_c) + (1.0 - y_diag_val) * np.log(1.0 - vd_c)))
+    val_loss = bce_paw + 0.5 * mse_paw + 0.35 * bce_diag
+    aucs = []
+    for j in range(12):
+        yt = (y_diag_val[:, j] > 0.5).astype(int)
+        if len(np.unique(yt)) == 2:
+            aucs.append(float(roc_auc_score(yt, vd[:, j])))
+    mean_auc = float(np.mean(aucs)) if aucs else 0.0
+    return val_loss, rmse, mean_auc
 
 
 def build_optimizer_and_scheduler(
@@ -161,7 +189,7 @@ def build_optimizer_and_scheduler(
         ]
     )
     total_steps = max(1, epochs * steps_per_epoch)
-    warmup_steps = max(1, steps_per_epoch)
+    warmup_steps = max(1, steps_per_epoch // 2)
 
     def lr_lambda(step: int) -> float:
         if step < warmup_steps:
@@ -242,6 +270,7 @@ def train_one_model(
         weight_decay=0.05,
     )
 
+    best_loss = 1e9
     best_rmse = 1e9
     best_epoch = epochs
     best_state: dict[str, torch.Tensor] | None = None
@@ -269,24 +298,21 @@ def train_one_model(
             n_batches += 1
 
         if val_loader is not None and inner_val_idx is not None:
-            vp, vd = predict_loader_deterministic(model, val_loader, device, mean, std)
-            rmse = float(root_mean_squared_error(paw_targets[inner_val_idx], vp))
-            aucs = []
-            for j in range(12):
-                yt = (diag_targets[inner_val_idx, j] > 0.5).astype(int)
-                if len(np.unique(yt)) == 2:
-                    aucs.append(float(roc_auc_score(yt, vd[:, j])))
-            mean_auc = float(np.mean(aucs)) if aucs else 0.0
+            v_loss, rmse, mean_auc = eval_inner_val_loss_and_metrics(
+                model, val_loader, device, mean, std,
+                paw_targets[inner_val_idx], diag_targets[inner_val_idx],
+            )
             dt = time.perf_counter() - t_ep
             marker = ""
-            if rmse < best_rmse:
+            if v_loss < best_loss:
+                best_loss = v_loss
                 best_rmse = rmse
                 best_epoch = ep
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
                 marker = " *"
             print(
                 f"[{tag}] ep={ep}/{epochs} loss={tr_loss/max(1,n_batches):.4f} "
-                f"inner_val_rmse={rmse:.4f} inner_diag_auc={mean_auc:.4f} ({dt:.1f}s){marker}",
+                f"inner_vloss={v_loss:.4f} inner_rmse={rmse:.4f} inner_diag_auc={mean_auc:.4f} ({dt:.1f}s){marker}",
                 flush=True,
             )
         else:
@@ -374,13 +400,14 @@ def main() -> int:
         # Save EVERY fold's inner-selected checkpoint so export_vision_and_extract.py computes exact 5-fold ONNX OOF
         torch.save(state, WORK_DIR / f"pawpularity_fold{f}.pt")
 
-        # Evaluate outer validation fold ONCE with inner-selected checkpoint (identical inference for normal & swapped)
+        # Evaluate outer validation fold ONCE with inner-selected checkpoint at batch_size=1
+        # (bit-exact sample independence between normal & SwapGuard arms and live B=1 serving!)
         model = PawpularityViT(repo_id=VISION_BACKBONE_REPO, pretrained=False, dropout=0.0).to(device)
         model.load_state_dict(state)
 
         va_loader = DataLoader(
             CachedImageDataset(images, va_idx, y_paw, y_diag),
-            batch_size=args.batch_size * 2,
+            batch_size=1,
             shuffle=False,
             num_workers=0,
         )
@@ -392,7 +419,7 @@ def main() -> int:
 
         swap_loader = DataLoader(
             CachedImageDataset(images, perm[va_idx], y_paw, y_diag),
-            batch_size=args.batch_size * 2,
+            batch_size=1,
             shuffle=False,
             num_workers=0,
         )
