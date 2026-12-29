@@ -311,7 +311,7 @@ export default function UpliftStudioPage({ initialPetId, navigate }) {
         stateName: p.state_name,
         ageMonths: p.age,
         riskPct: Math.round((liveScore?.prob_long_stay ?? p.prob_long_stay) * 100),
-        upliftPct: Math.round(Math.max(0, cf?.risk_delta ?? p.modifiable_uplift_potential) * 100),
+        riskDeltaPts: Number(cf?.risk_delta ?? 0) * 100,
         monthlyRm: liveScore?.est_monthly_care_rm ?? p.est_monthly_care_rm,
         imageUrl: showEnhanced && photoResult?.enhanced_image_base64 ? photoResult.enhanced_image_base64 : photoPreviewUrl,
         lang: cardLang,

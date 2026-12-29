@@ -456,17 +456,20 @@ class TestFurFundWebAppAPI(unittest.TestCase):
             self.assertEqual(r_miss.json()["mode"], "demo_fallback")
             self.assertIn("missing files", r_miss.json()["reason"])
 
-            # Restore valid bundle, then fail pawpularity_swapguard_pass gate -> MUST fail closed
+            # Restore valid bundle, then fail pawpularity_swapguard_pass while keeping manifest all_gates_pass=True
             _build_synthetic_release_bundle(art)
             m = json.loads((art / "manifest.json").read_text(encoding="utf-8"))
             m["gates"]["pawpularity_swapguard_pass"] = False
+            m["gates"]["all_gates_pass"] = True
             (art / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
             bad_gate_app = create_app(artifacts_dir=art, db_path=Path(td) / "bad_gate.db", require_live_ml=True)
             r_gate = TestClient(bad_gate_app).get("/health")
             self.assertEqual(r_gate.status_code, 503)
             self.assertEqual(r_gate.json()["mode"], "demo_fallback")
+            self.assertIs(r_gate.json()["all_gates_pass"], False)
             econ_gate = TestClient(bad_gate_app).get("/api/metrics/economics").json()
             self.assertIs(econ_gate["cv_audit"]["pawpularity_swapguard_passed"], False)
+            self.assertIs(econ_gate["cv_audit"]["all_gates_pass"], False)
 
     def test_11_byok_ssrf_and_arbitrary_url_blocked(self) -> None:
         """SSRF & arbitrary outbound destinations MUST be rejected with HTTP 422 before sending credentials (P0-1)."""
@@ -684,6 +687,33 @@ class TestFurFundWebAppAPI(unittest.TestCase):
             self.assertIsNotNone(audit["qwk"])
             self.assertIsNotNone(audit["pawpularity_rmse"])
             self.assertIn("p50_ms", econ["cpu_benchmark"])
+
+    def test_16_total_deadline_under_concurrency(self) -> None:
+        """5 concurrent slow requests MUST all return HTTP 504 within ~1x deadline (never 2x queue + exec)."""
+        import asyncio
+        import time
+        import httpx
+
+        def _slow_score(_payload):
+            time.sleep(0.75)
+            return {}
+
+        async def _run_five() -> tuple[list[int], float]:
+            t0 = time.monotonic()
+            transport = httpx.ASGITransport(app=self.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+                resps = await asyncio.gather(
+                    *[ac.post("/api/score/pet", json={"photo_amt": 2}) for _ in range(5)]
+                )
+            return [r.status_code for r in resps], time.monotonic() - t0
+
+        with patch("webapp.backend.main.INFERENCE_TIMEOUT_SECONDS", 0.30), patch.object(
+            self.app.state.engine, "score_pet", side_effect=_slow_score
+        ):
+            codes, elapsed = asyncio.run(_run_five())
+        self.assertEqual(codes, [504, 504, 504, 504, 504])
+        # Strictly bounded near 1x deadline (0.30s), nowhere near 2x (0.60s+)
+        self.assertLess(elapsed, 0.55, msg=f"5 concurrent requests took {elapsed:.2f}s (> 1.8x deadline)")
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@ export async function buildDonationCardSvg({
   stateName,
   ageMonths,
   riskPct,
-  upliftPct,
+  riskDeltaPts = 0,
   monthlyRm,
   imageUrl,
   lang = 'en',
@@ -75,6 +75,25 @@ export async function buildDonationCardSvg({
     : 'Sponsor RM 25 on FurFund Studio · PetFinder.my'
 
   const lines = wrapLines(subcopy, 48, 3)
+  const deltaNum = Number.isFinite(Number(riskDeltaPts)) ? Number(riskDeltaPts) : 0
+  let deltaBg = '#FAF7F2'
+  let deltaBorder = '#E5DDD0'
+  let deltaInk = '#57605A'
+  let deltaLabel = isBm ? 'PERUBAHAN SIMULASI' : 'SIMULATED CHANGE'
+  let deltaText = '0.0 pts'
+  if (deltaNum > 0.05) {
+    deltaBg = '#EEF7F3'
+    deltaBorder = '#C5E1D5'
+    deltaInk = '#1F6F54'
+    deltaLabel = isBm ? 'POTENSI TURUN RISIKO' : 'LISTING UPLIFT'
+    deltaText = `-${deltaNum.toFixed(1)} pts`
+  } else if (deltaNum < -0.05) {
+    deltaBg = '#FBEAE4'
+    deltaBorder = '#E8B8A6'
+    deltaInk = '#B83227'
+    deltaLabel = isBm ? 'RISIKO MENINGKAT' : 'SIMULATED RISK CHANGE'
+    deltaText = `+${Math.abs(deltaNum).toFixed(1)} pts`
+  }
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="520" viewBox="0 0 900 520">
@@ -112,9 +131,9 @@ export async function buildDonationCardSvg({
   <text x="426" y="322" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#57605A">${isBm ? 'KOS JAGAAN / BULAN' : 'MONTHLY CARE COST'}</text>
   <text x="426" y="358" font-family="monospace" font-size="26" font-weight="700" fill="#1F2421">RM ${Number(monthlyRm || 180).toFixed(0)}</text>
 
-  <rect x="640" y="294" width="215" height="84" rx="16" fill="#EEF7F3" stroke="#C5E1D5"/>
-  <text x="658" y="322" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#1F6F54">${isBm ? 'POTENSI TURUN RISIKO' : 'LISTING UPLIFT POTENTIAL'}</text>
-  <text x="658" y="358" font-family="monospace" font-size="26" font-weight="700" fill="#1F6F54">-${Number(upliftPct || 15).toFixed(0)} pts</text>
+  <rect x="640" y="294" width="215" height="84" rx="16" fill="${deltaBg}" stroke="${deltaBorder}"/>
+  <text x="658" y="322" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="${deltaInk}">${deltaLabel}</text>
+  <text x="658" y="358" font-family="monospace" font-size="26" font-weight="700" fill="${deltaInk}">${deltaText}</text>
 
   <rect x="408" y="406" width="448" height="62" rx="16" fill="#C85A32"/>
   <text x="632" y="443" text-anchor="middle" font-family="system-ui, sans-serif" font-size="17" font-weight="700" fill="#FFFFFF">${escapeXml(cta)}</text>

@@ -124,18 +124,30 @@ def create_app(
     app.state.score_semaphore = score_semaphore
 
     async def _run_bounded(fn: Any, *args: Any, **kwargs: Any) -> Any:
-        """Execute synchronous CPU ML work off the event loop with bounded concurrency & 10s SLA (P1-4)."""
+        """Execute CPU ML work off the event loop with bounded concurrency & one total wall-clock deadline."""
+        deadline = time.monotonic() + INFERENCE_TIMEOUT_SECONDS
+        acquired = False
         try:
-            async with score_semaphore:
-                return await asyncio.wait_for(
-                    asyncio.to_thread(fn, *args, **kwargs),
-                    timeout=INFERENCE_TIMEOUT_SECONDS,
-                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.01:
+                raise asyncio.TimeoutError()
+            await asyncio.wait_for(score_semaphore.acquire(), timeout=remaining)
+            acquired = True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.01:
+                raise asyncio.TimeoutError()
+            return await asyncio.wait_for(
+                asyncio.to_thread(fn, *args, **kwargs),
+                timeout=remaining,
+            )
         except asyncio.TimeoutError as exc:
             raise HTTPException(
                 status_code=504,
                 detail=f"Inference exceeded the {int(INFERENCE_TIMEOUT_SECONDS)}s deadline. Please retry.",
             ) from exc
+        finally:
+            if acquired:
+                score_semaphore.release()
 
     # ------------------------------------------------------------------
     # Health & Telemetry (Fail-Closed Production Readiness — P0-3)

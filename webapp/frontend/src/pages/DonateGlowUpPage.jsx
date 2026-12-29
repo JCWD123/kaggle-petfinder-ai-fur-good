@@ -232,9 +232,9 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
       </section>
 
       {activeTab === 'sponsor' ? (
-        <div className="grid gap-6 lg:grid-cols-12 items-start">
+        <div className="grid gap-6 lg:grid-cols-12 items-start min-w-0">
           {/* Left: Documented Risk Exposure per RM 100/mo Care */}
-          <div className="editorial-card p-5 space-y-4 lg:col-span-5">
+          <div className="editorial-card p-4 sm:p-5 space-y-4 lg:col-span-5 min-w-0 overflow-hidden">
             <div>
               <h2 className="font-serif text-lg font-bold text-ink">Highest Long-Stay Risk per RM 100/mo Care</h2>
               <p className="text-xs text-ink-secondary break-words">
@@ -287,7 +287,7 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
           </div>
 
           {/* Right: Itemized Shelter Bill Milestones (No Unvalidated Clinical Claims — P0-6) */}
-          <div className="space-y-5 lg:col-span-7">
+          <div className="space-y-5 lg:col-span-7 min-w-0">
             {sponsorError && (
               <div className="rounded-xl border border-urgent/30 bg-urgent/10 p-3 text-xs text-urgent">
                 {sponsorError}
@@ -295,31 +295,31 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
             )}
 
             {selectedPet && selectedDetail && (
-              <div className="editorial-card p-6 space-y-5">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+              <div className="editorial-card p-4 sm:p-6 space-y-5 min-w-0 overflow-hidden">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center min-w-0">
                   <img
                     src={selectedPet.image_url}
                     alt={selectedPet.name}
-                    className="h-24 w-24 rounded-2xl object-cover border border-hairline bg-subtle"
+                    className="h-24 w-24 rounded-2xl object-cover border border-hairline bg-subtle shrink-0"
                   />
-                  <div className="flex-1 space-y-1">
+                  <div className="flex-1 min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="font-serif text-2xl font-bold text-ink">{selectedPet.name}</h2>
+                      <h2 className="font-serif text-2xl font-bold text-ink break-words">{selectedPet.name}</h2>
                       <span className="rounded-full bg-urgent/12 px-2.5 py-0.5 font-mono text-xs font-bold text-urgent">
                         {Math.round(selectedPet.prob_long_stay * 100)}% ML Long-Stay Risk
                       </span>
                     </div>
-                    <p className="text-xs text-ink-secondary">
+                    <p className="text-xs text-ink-secondary break-words">
                       {selectedPet.breed_name} ({selectedPet.type_name}) · {selectedPet.age} months ·{' '}
                       {selectedPet.state_name} · Est. Shelter Care RM {selectedPet.est_monthly_care_rm.toFixed(0)}/mo
                     </p>
-                    <p className="text-[11px] text-forest font-medium">
+                    <p className="text-[11px] text-forest font-medium break-words">
                       Separate ML Listing-Quality Uplift Potential: -
                       {Math.round(selectedPet.modifiable_uplift_potential * 100)} pts from photo/story improvements
                       (distinct from clinical vet expenses below).
                     </p>
                     <div className="pt-2">
-                      <div className="flex justify-between text-xs mb-1">
+                      <div className="flex flex-wrap justify-between gap-1 text-xs mb-1">
                         <span className="font-semibold text-forest">Live SQLite WAL Funding Progress</span>
                         <span className="font-mono font-bold text-ink tabular-nums">
                           RM {selectedPet.funded_rm.toFixed(2)} / RM {selectedPet.goal_rm.toFixed(2)}
@@ -380,7 +380,7 @@ export default function DonateGlowUpPage({ initialPetId, initialTab = 'sponsor',
                         <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{m.description}</p>
                       </div>
 
-                      <div className="mt-4 flex items-center justify-between gap-2 border-t border-hairline pt-3">
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3">
                         <span className="text-[11px] font-semibold text-ink-secondary">{m.care_scope}</span>
                         <button
                           type="button"

@@ -87,6 +87,20 @@ export default function EconomicsPage({ economics: initialEcon, refreshTelemetry
   const audit = econ.cv_audit || {}
   const isLive = econ.mode === 'live_ml'
 
+  // Fail-closed recomputation: never show All Gates PASS if any individual gate is false or missing
+  const indGates = [
+    audit.rescuer_zero_leakage,
+    audit.swapguard_passed,
+    audit.counterfactual_guard_passed,
+    audit.pawpularity_swapguard_passed,
+  ]
+  const computedAllGatesPass =
+    indGates.some((g) => g === false) || audit.all_gates_pass === false
+      ? false
+      : indGates.every((g) => g === true) && audit.all_gates_pass === true
+      ? true
+      : null
+
   // Live derived unit-economics math (every figure transparently computed from user assumptions)
   const hostingRm = vpsUsd * fxMyrPerUsd
   const netDonationRm = avgDonationRm * (1 - paymentFeePct / 100)
@@ -363,23 +377,23 @@ export default function EconomicsPage({ economics: initialEcon, refreshTelemetry
       </section>
 
       {/* SECTION 3: FROZEN RESCUERID 5-FOLD CV & EXPLICIT TRI-STATE GATES (P0-3 & P1-6) */}
-      <section className="editorial-card p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+      <section className="editorial-card p-5 sm:p-6 space-y-5 min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
+          <div className="min-w-0 max-w-full">
             <h2 className="font-serif text-xl font-bold text-ink">
               Section 3 · Frozen RescuerID 5-Fold CV &amp; Independent Gate Audit
             </h2>
-            <p className="text-xs text-ink-secondary">
+            <p className="text-xs text-ink-secondary break-words">
               {audit.fold_scheme} · Rescuer Folds SHA256{' '}
-              <span className="font-mono">{audit.frozen_folds_sha256 || 'unverified'}</span>
+              <span className="font-mono break-all">{audit.frozen_folds_sha256 || 'unverified'}</span>
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 min-w-0">
             <GateBadge label="Zero Rescuer Leakage" value={audit.rescuer_zero_leakage} />
             <GateBadge label="SwapGuard" value={audit.swapguard_passed} />
             <GateBadge label="CounterfactualGuard" value={audit.counterfactual_guard_passed} />
             <GateBadge label="Vision SwapGuard" value={audit.pawpularity_swapguard_passed} />
-            <GateBadge label="All Gates" value={audit.all_gates_pass} />
+            <GateBadge label="All Gates" value={computedAllGatesPass} />
           </div>
         </div>
 
@@ -476,7 +490,7 @@ export default function EconomicsPage({ economics: initialEcon, refreshTelemetry
           />
           <MetricCell
             label="Audit Verification Status"
-            value={audit.all_gates_pass === true && isLive ? 'VERIFIED' : audit.all_gates_pass === false ? 'BLOCKED' : 'UNVERIFIED'}
+            value={computedAllGatesPass === true && isLive ? 'VERIFIED' : computedAllGatesPass === false ? 'BLOCKED' : 'UNVERIFIED'}
             sub={
               audit.pawpularity_folds_sha256
                 ? `Vision folds: ${String(audit.pawpularity_folds_sha256).slice(0, 12)}`

@@ -1812,7 +1812,16 @@ class FurFundMLEngine:
         counterfactual_passed = _tri_gate("counterfactual_guard_pass")
         paw_swapguard_passed = _tri_gate("pawpularity_swapguard_pass")
         rescuer_zero_leakage = _tri_gate("rescuer_zero_leakage")
-        all_gates_pass = _tri_gate("all_gates_pass")
+        manifest_all_gates = _tri_gate("all_gates_pass")
+
+        # Never trust manifest all_gates_pass in isolation: fail closed on any individual False gate
+        ind_gates = (rescuer_zero_leakage, swapguard_passed, counterfactual_passed, paw_swapguard_passed)
+        if any(g is False for g in ind_gates) or manifest_all_gates is False:
+            all_gates_pass: bool | None = False
+        elif all(g is True for g in ind_gates) and manifest_all_gates is True:
+            all_gates_pass = True
+        else:
+            all_gates_pass = None
 
         cv_audit = {
             "status": (
