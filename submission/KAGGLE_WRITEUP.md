@@ -3,10 +3,10 @@
 ![FurFund Studio Cover](assets/cover_image_16x9.png)
 
 **Deliverables & Links**
-- **Live Working WebApp**: [LIVE_DEMO_URL]
-- **Public Reproducible Kaggle Notebook**: [KAGGLE_NOTEBOOK_URL]
-- **Demo Video (`<= 3` min)**: [DEMO_VIDEO_URL]
-- **Open-Source Repository**: [GITHUB_REPO_URL]
+- **Live Working WebApp**: [https://petfinder.medai-zjgsu.cn](https://petfinder.medai-zjgsu.cn)
+- **Public Reproducible Kaggle Notebook**: [https://www.kaggle.com/code/birdinfuture/furfund-studio-petfinder-ai-fur-good](https://www.kaggle.com/code/birdinfuture/furfund-studio-petfinder-ai-fur-good)
+- **Demo Video (`<= 3` min)**: [https://petfinder.medai-zjgsu.cn/demo/furfund_studio_demo.mp4](https://petfinder.medai-zjgsu.cn/demo/furfund_studio_demo.mp4)
+- **Open-Source Repository**: [https://github.com/JCWD123/kaggle-petfinder-ai-fur-good](https://github.com/JCWD123/kaggle-petfinder-ai-fur-good)
 
 ---
 
@@ -76,4 +76,4 @@ To remain viable for Malaysian NGOs—and compete for the separate **`$5,000` Bu
 
 ## 5. Writeup, Demo Video & Reproducibility (10%)
 
-Our public Kaggle Notebook cleanly separates two paths: (1) a **standalone competition-only fast run (`MODE="fast_repro"`)** requiring only Kaggle inputs, which trains a CPU diagnostic-table Pawpularity baseline (`RMSE ~20.60`) and `21/50`-feature tabular+TF-IDF/SVD (`16` SVD dims, `9` constraints, no ViT-Tiny or Google NLP JSONs) LightGBMs (`ROC-AUC ~0.748`) through strict fail-closed gates; and (2) **full 23/87-feature multimodal release replay & GPU training**, which requires the repository's `src/ml/`, `eval/frozen_*.csv`, `artifacts/release/`, and `.local/ml_work/` OOF parquets, backed by automated tests (`tests/`) and a two-step Nginx/Certbot VPS guide (`deploy/VPS_DEPLOY.md`). Third-party components use permissive licenses—`WinKawaks/vit-tiny-patch16-224` (`Apache-2.0`), Pillow (`MIT-CMU`), ONNX Runtime/LightGBM/FastAPI/React/Tailwind (`MIT`), NumPy/SciPy/scikit-learn/OpenCV (`BSD`/`Apache-2.0`)—with project code intended for open-source `MIT` release (`LICENSE` on `main`), separate from Kaggle dataset terms.
+Our public Kaggle Notebook cleanly separates two paths: (1) a **standalone competition-only fast run (`MODE="fast_repro"`)** requiring only Kaggle inputs, which trains a CPU diagnostic-table Pawpularity baseline (`RMSE ~20.60`) and `21/50`-feature tabular+TF-IDF/SVD (`16` SVD dims, `9` constraints, no ViT-Tiny or Google NLP JSONs) LightGBMs (`ROC-AUC ~0.74`) through strict fail-closed gates; and (2) **full 23/87-feature multimodal release replay & GPU training**, which requires the repository's `src/ml/`, `eval/frozen_*.csv`, `artifacts/release/`, and `.local/ml_work/` OOF parquets, backed by automated tests (`tests/`) and a two-step Nginx/Certbot VPS guide (`deploy/VPS_DEPLOY.md`). Third-party components use permissive licenses—`WinKawaks/vit-tiny-patch16-224` (`Apache-2.0`), Pillow (`MIT-CMU`), ONNX Runtime/LightGBM/FastAPI/React/Tailwind (`MIT`), NumPy/SciPy/scikit-learn/OpenCV (`BSD`/`Apache-2.0`)—with project code intended for open-source `MIT` release (`LICENSE` on `main`), separate from Kaggle dataset terms.

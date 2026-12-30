@@ -64,7 +64,15 @@ class TestSubmissionPack(unittest.TestCase):
             "[DEMO_VIDEO_URL]",
             "[GITHUB_REPO_URL]",
         ):
-            self.assertIn(placeholder, text, f"Missing placeholder {placeholder} in KAGGLE_WRITEUP.md")
+            self.assertNotIn(placeholder, text, f"Unfilled placeholder {placeholder} remains in KAGGLE_WRITEUP.md")
+
+        for final_url in (
+            "https://petfinder.medai-zjgsu.cn",
+            "https://www.kaggle.com/code/birdinfuture/furfund-studio-petfinder-ai-fur-good",
+            "https://petfinder.medai-zjgsu.cn/demo/furfund_studio_demo.mp4",
+            "https://github.com/JCWD123/kaggle-petfinder-ai-fur-good",
+        ):
+            self.assertIn(final_url, text, f"Missing finalized deliverable URL {final_url} in KAGGLE_WRITEUP.md")
 
         for rubric_heading in (
             "## 1. Problem & Impact / Viability (30%)",

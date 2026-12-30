@@ -31,6 +31,8 @@ checkpoints/
 *.npy
 *.bin
 *.safetensors
+*.mp4
+*.webm
 
 # Keep experiment ledgers & templates tracked
 !experiments/
