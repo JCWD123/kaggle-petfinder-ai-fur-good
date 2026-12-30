@@ -35,9 +35,20 @@
    - **`pf-webapp` (`55d6816` merged)**:
      - Single-process FastAPI + ONNX/LightGBM + SQLite WAL backend + warm editorial 4-page React/Vite/Tailwind SPA (`78.70 kB` gzip) implementing all 3 FurFund Studio loops, strict 5-provider BYOK HTTPS allowlist (no SSRF), fail-closed 7-file SHA256 + 5-gate verification (`FURFUND_REQUIRE_LIVE_ML=true` -> HTTP 503 on broken release), byte-for-byte OpenCV/ONNX/care-cost/stay-day parity, monotone isolated counterfactual sliders, signed SVG/PNG EN/BM cards, atomic multi-pet bundle splits, non-self Shelter Twins, JPEG/PNG/WEBP + 25MP bomb + 10s deadline guards, and VPS Docker + 2-step Nginx/Certbot deploy pack (`deploy/VPS_DEPLOY.md`).
    - **Independent Red-Team Audit**: Initial Codex (`gpt-6.3-astra`) BLOCK (7 P0 + 7 P1) + partial browser catch (4 edge cases) -> all fixed -> independent re-audit & delta sign-off **`SHIP (0 P0, 0 P1)`**.
-4. **Stage 3 — Next Milestones (VPS Live Demo + Submission Pack)**:
-   - Deploy `main` + `artifacts/release/` + read-only shelter images to user's VPS per `deploy/VPS_DEPLOY.md` (live Docker boot + Certbot HTTPS check -> tag `demo-live-v1`).
-   - Spawn `pf-submission` (`--no-parent`) to produce: Public Reproducible Kaggle Notebook + `<= 1,500`-word Writeup + `<= 3`-min Demo Video script/screenshots -> independent review -> tag `final-submission-v1`.
+4. **Stage 3 — VPS Container Live & Submission Pack Merged (`SHIP · 0 P0 / 0 P1`, Tag `submission-pack-v1`)**:
+   - **Live VPS Container (`sf-us`, `47.251.127.126`, 1.0 vCPU / 1 GiB RAM Docker)**:
+     - `furfund-studio` is **`Up (healthy)`** on `127.0.0.1:8000` with all 7 SHA256-verified ML artifacts (`12.396 MB`), label CSVs, and **1,949** prioritized original shelter photos (`mode=live_ml`, `all_gates_pass=true`, `require_live_ml=true`, `catalog_count=14993`, `sqlite_wal=true`).
+     - Real live VPS telemetry: `POST /api/score/pet` p50 **`46.58 ms`**, `POST /api/score/photo` (`auto_enhance=true` dual ONNX pass + non-self Shelter Twins) **`~1.26 s`** (well under 10s SLA), live container RSS **`281.8 MB`**.
+     - Pending only user's target subdomain DNS `A -> 47.251.127.126` to complete 2-step Nginx + Certbot Webroot HTTPS (`/etc/nginx/conf.d/`) and tag `demo-live-v1`.
+   - **Submission Pack (`submission/`, merged `7c30af4` with Codex + independent delta sign-off `SHIP · 0 P0 / 0 P1`) + Root MIT `LICENSE` (`3180bb6`)**:
+     - Public Reproducible Kaggle Notebook: `submission/furfund_studio_kaggle_notebook.ipynb` (+ `submission/build_notebook.py`) — verified standalone on an isolated clean-Kaggle-kernel run (zero repo files, strict fail-closed inline gates matching `eval/eval_gate.py`) AND full 23/87-feature release replay/training mode.
+     - Kaggle Writeup: `submission/KAGGLE_WRITEUP.md` (`1,463` raw words <= 1,500 cap, 100% metric consistency, per-1,000-active-user economics, simulated pledge disclosure & payment path, 3-tier benchmark honesty).
+     - Demo Video Script: `submission/DEMO_VIDEO_SCRIPT.md` (`228` spoken words, `~2:25` runtime <= 3:00 cap).
+     - Visual Assets (`submission/assets/`): 3 publication Matplotlib figures, 4 real `live_ml` `1440×900` WebApp screenshots, and `1600×900` cover image.
+   - **Remaining Pre-Submission Steps (`final-submission-v1`)**:
+     1. Bind user's public HTTPS subdomain on `sf-us` via Nginx + Certbot -> tag `demo-live-v1`.
+     2. Push Kaggle Notebook under `birdinfuture` & record the `2:25` demo video from `submission/DEMO_VIDEO_SCRIPT.md`.
+     3. Replace the 4 URL placeholders (`[LIVE_DEMO_URL]`, `[KAGGLE_NOTEBOOK_URL]`, `[DEMO_VIDEO_URL]`, `[GITHUB_REPO_URL]`) in `submission/KAGGLE_WRITEUP.md` -> tag `final-submission-v1`.
 
 ---
 
