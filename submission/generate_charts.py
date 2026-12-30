@@ -400,6 +400,8 @@ def make_chart_2_ml_rigor() -> Path:
     probs_photo_only = []
     probs_photo_clinic = []
     example_probs = []
+    final_blurs_at_7 = []
+    med_paw = float(web_engine._tp_vision_medians.get("pawpularity_score", 37.0))
     for p_amt in photo_grid:
         s1_vals = []
         s2_vals = []
@@ -411,12 +413,24 @@ def make_chart_2_ml_rigor() -> Path:
                 req2["sim_pawpularity_score"] = 68.0
             r2 = web_engine.score_pet(req2)
             s2_vals.append(r2["counterfactual"]["simulated_prob"] * 100.0)
+            if p_amt == 7:
+                # Record exact final backend-synced photo_blur_prob dynamically (zero hardcoding)
+                sim_f = web_engine._build_feature_dict(web_engine._hydrate_payload(req2))
+                cur_p = int(sim_f["PhotoAmt"])
+                raw_paw = sim_f.get("pawpularity_score")
+                cur_paw = med_paw if (raw_paw is None or np.isnan(raw_paw)) else float(raw_paw)
+                if cur_p != 7:
+                    web_engine._apply_photo_count_only(sim_f, 7, cur_p)
+                if abs(68.0 - cur_paw) >= 0.5:
+                    web_engine._apply_photo_quality_only(sim_f, 68.0, cur_paw)
+                final_blurs_at_7.append(float(sim_f["photo_blur_prob"]))
         probs_photo_only.append(float(np.mean(s1_vals)))
         probs_photo_clinic.append(float(np.mean(s2_vals)))
 
         rex = web_engine.score_pet({"pet_id": pet_example_id, "sim_photo_amt": int(p_amt)})
         example_probs.append(rex["counterfactual"]["simulated_prob"] * 100.0)
 
+    min_blur, max_blur = min(final_blurs_at_7), max(final_blurs_at_7)
     ax.plot(photo_grid, probs_photo_only, marker="s", lw=2.1, color=C_WATCH, label="Top-200 High-Risk: PhotoAmt Only")
     ax.plot(
         photo_grid,
@@ -424,7 +438,7 @@ def make_chart_2_ml_rigor() -> Path:
         marker="o",
         lw=2.3,
         color=C_FOREST,
-        label="Top-200: PhotoAmt + Paw=68 (sync blur 0.020–0.036)",
+        label=f"Top-200: PhotoAmt + Paw=68 (synced blur {min_blur:.3f}–{max_blur:.3f})",
     )
     ax.plot(
         photo_grid,
